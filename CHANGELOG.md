@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Fixed — Change Failure Rate Elite band
+- Change Failure Rate is now rated **Elite at 5% or less** (was 15% or less), matching the thresholds published in the DORA Metrics Customer Guide. Teams with a failure rate above 5% and up to 30% now rate **High**. High, Medium and Low cutoffs are unchanged.
+
 ### Fixed — extension reliability and support discoverability
 - Extension production API base URL now resolves to the managed API endpoint (`https://api.getvelo.dev`) with runtime local override support (`velo-api-base-url` / legacy `api-base-url`) to prevent post-update outages when backend hostnames change.
 - Settings now include an **API Connection** override/reset panel so organizations can recover from endpoint misconfiguration without reinstalling the extension.

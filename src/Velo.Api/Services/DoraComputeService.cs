@@ -52,7 +52,7 @@ public class TeamHasNoMappingsException(string teamName)
 ///     (require hotfix, rollback, or remedial action).
 ///     Uses deployment-tagged failed runs ÷ total deployment runs × 100.
 ///     Fallback: all runs when none are tagged (IsChangeFailureRateEstimated = true).
-///     Benchmarks: Elite ≤15%, High ≤30%, Medium ≤45%, Low &gt;45%.
+///     Benchmarks: Elite ≤5%, High ≤30%, Medium ≤45%, Low &gt;45%.
 ///
 ///   Mean Time to Restore (Time to Restore Service) — average time from a failed
 ///     deployment run to the next successful run of the same pipeline.
@@ -387,7 +387,7 @@ public class DoraComputeService(
 
     private static string RateChangeFailureRate(double percent) => percent switch
     {
-        <= 15 => "Elite",
+        <= 5 => "Elite",
         <= 30 => "High",
         <= 45 => "Medium",
         _ => "Low"
