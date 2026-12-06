@@ -35,11 +35,20 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
   "TwilioAuthToken": "<from Key Vault>",           // used to validate X-Twilio-Signature
   "FoundryEndpoint": "https://<resource>.services.ai.azure.com/api/projects/<project>",
   "DeploymentName": "<fast chat model deployment>",
+  "MaxPromptsPerCall": 40,                         // caps model spend per call
   "Lines": [
-    { "PhoneNumber": "+1XXXXXXXXXX", "OrgId": "<demo org id>", "ProjectId": "<demo project id>" }
+    {
+      "PhoneNumber": "+1XXXXXXXXXX", "OrgId": "<org id>", "ProjectId": "<project id>",
+      "AllowedCallers": [ "+1YYYYYYYYYY" ]          // only these numbers get project data
+      // "AllowAnyCaller": true                      // ONLY for a line pointing at public demo data
+    }
   ]
 }
 ```
+
+Inbound calls are matched on the number dialled; calls Velo places are matched on the number
+they come from. Callers not on `AllowedCallers` are turned away before any data is loaded.
+Caller ID can be spoofed, so this is a gate for demo and on-call use, not strong authentication.
 
 Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/voice/twiml`.
 

@@ -22,10 +22,33 @@ public interface IVoiceReplyGenerator
 }
 
 /// <summary>
-/// Scopes data access to one tenant for the life of a call (EF filters + SQL Server RLS session context).
-/// Implemented by the host (Velo.Api) because the tenant plumbing lives there.
+/// Loads the project data a call needs (DORA, pipelines, PRs) as one text block.
+/// Implemented by the host (Velo.Api), which owns tenant scoping. Implementations must release
+/// database connections before returning: the call itself can last many minutes.
 /// </summary>
-public interface IVoiceTenantScope
+public interface IVoiceContextLoader
 {
-    Task EnterAsync(string orgId, CancellationToken ct);
+    Task<string> LoadAsync(VoiceLine line, CancellationToken ct);
+
+    public static string Format(string dora, string pipelines, string prs) => $"""
+        ## DORA Metrics
+        {dora}
+
+        ## Recent Pipeline Runs
+        {pipelines}
+
+        ## Pull Request Insights
+        {prs}
+        """;
+}
+
+internal static class VoiceLog
+{
+    /// <summary>Strips control characters from values received over the wire before they reach a log sink.</summary>
+    public static string Safe(string? value, int maxLen = 200)
+    {
+        if (string.IsNullOrEmpty(value)) return "(empty)";
+        var clean = new string(value.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        return clean.Length > maxLen ? clean[..maxLen] + "…" : clean;
+    }
 }

@@ -5,7 +5,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Velo.Agent;
 
 namespace Velo.Voice;
 
@@ -50,12 +49,14 @@ public static class VoiceEndpoints
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        var to = form["To"].ToString();
-        var from = form["From"].ToString();
-        var twiml = o.FindLine(to) is null && o.FindLine(from) is null
-            ? TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotConfiguredMessage)
-            : TwiMLBuilder.ConnectConversationRelay(
-                BuildPublicUrl(o.PublicBaseUrl, "wss", RelayPath, null), o.WelcomeGreeting, o.TtsVoice);
+        var resolution = o.ResolveLine(form["Direction"].ToString(), form["From"].ToString(), form["To"].ToString());
+        var twiml = resolution.Status switch
+        {
+            LineStatus.Allowed => TwiMLBuilder.ConnectConversationRelay(
+                BuildPublicUrl(o.PublicBaseUrl, "wss", RelayPath, null), o.WelcomeGreeting, o.TtsVoice),
+            LineStatus.CallerNotAllowed => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotAuthorizedMessage),
+            _ => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotConfiguredMessage),
+        };
 
         return Results.Content(twiml, "application/xml");
     }
@@ -88,8 +89,7 @@ public static class VoiceEndpoints
             transport,
             o,
             services.GetRequiredService<IVoiceReplyGenerator>(),
-            services.GetRequiredService<IAgentDataProvider>(),
-            services.GetRequiredService<IVoiceTenantScope>(),
+            services.GetRequiredService<IVoiceContextLoader>(),
             services.GetRequiredService<ILogger<ConversationRelaySession>>());
 
         await session.RunAsync(ctx.RequestAborted);
@@ -100,7 +100,8 @@ public static class VoiceEndpoints
     internal static string BuildPublicUrl(string publicBaseUrl, string scheme, string path, string? query)
     {
         var baseUri = new Uri(publicBaseUrl.TrimEnd('/'));
-        var builder = new UriBuilder(baseUri) { Scheme = scheme, Port = -1 };
+        // Keep an explicit non-default port (e.g. :8443); drop the scheme's default so https -> wss stays portless.
+        var builder = new UriBuilder(baseUri) { Scheme = scheme, Port = baseUri.IsDefaultPort ? -1 : baseUri.Port };
         var basePath = baseUri.AbsolutePath.TrimEnd('/');
         builder.Path = basePath + path;
         builder.Query = string.IsNullOrEmpty(query) ? string.Empty : query.TrimStart('?');

@@ -39,6 +39,27 @@ public sealed class VoiceOptions
     /// <summary>Maps a Twilio phone number to the Velo org and project it speaks for.</summary>
     public List<VoiceLine> Lines { get; set; } = [];
 
+    /// <summary>Caps how many questions one call can ask, so a single call can't run up unbounded model spend.</summary>
+    public int MaxPromptsPerCall { get; set; } = 40;
+
+    /// <summary>
+    /// Picks the line for a call and checks the other party may use it.
+    /// Inbound calls are matched on the number dialled (To); calls Velo places are matched on the
+    /// number they come from (From). Only that side is considered, so a configured caller number
+    /// can never pull a call into its own org.
+    /// </summary>
+    public LineResolution ResolveLine(string? direction, string? from, string? to)
+    {
+        var outbound = direction?.StartsWith("outbound", StringComparison.OrdinalIgnoreCase) == true;
+        var line = FindLine(outbound ? from : to);
+        if (line is null) return new LineResolution(LineStatus.NotConfigured, null);
+
+        var otherParty = outbound ? to : from;
+        return line.Allows(otherParty)
+            ? new LineResolution(LineStatus.Allowed, line)
+            : new LineResolution(LineStatus.CallerNotAllowed, line);
+    }
+
     public VoiceLine? FindLine(string? phoneNumber)
     {
         if (string.IsNullOrWhiteSpace(phoneNumber)) return null;
@@ -55,4 +76,29 @@ public sealed class VoiceLine
     public string PhoneNumber { get; set; } = string.Empty;
     public string OrgId { get; set; } = string.Empty;
     public string ProjectId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Phone numbers (E.164) allowed to talk to this line. Anyone else is turned away before any
+    /// project data is loaded. Caller ID can be spoofed, so treat this as a gate for demo and
+    /// on-call use, not as strong authentication.
+    /// </summary>
+    public List<string> AllowedCallers { get; set; } = [];
+
+    /// <summary>
+    /// Lets any caller use the line. Only for a line whose org holds public demo data
+    /// (for example the hackathon judges' line). Off by default.
+    /// </summary>
+    public bool AllowAnyCaller { get; set; }
+
+    public bool Allows(string? phoneNumber)
+    {
+        if (AllowAnyCaller) return true;
+        if (string.IsNullOrWhiteSpace(phoneNumber)) return false;
+        var normalized = VoiceOptions.NormalizePhone(phoneNumber);
+        return AllowedCallers.Any(c => VoiceOptions.NormalizePhone(c) == normalized);
+    }
 }
+
+public enum LineStatus { NotConfigured, CallerNotAllowed, Allowed }
+
+public sealed record LineResolution(LineStatus Status, VoiceLine? Line);

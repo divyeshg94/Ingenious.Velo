@@ -4,7 +4,6 @@ using System.Threading.Channels;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Velo.Agent;
 using Velo.Voice;
 using Xunit;
 
@@ -13,26 +12,25 @@ namespace Velo.Api.Tests.Voice;
 public class ConversationRelaySessionTests
 {
     private const string OurNumber = "+15550100001";
+    private const string OnCallEngineer = "+15559990000";
     private const string Setup = $$"""{"type":"setup","callSid":"CA1","from":"+15559990000","to":"{{OurNumber}}","direction":"inbound"}""";
 
     private readonly FakeTransport _transport = new();
-    private readonly Mock<IAgentDataProvider> _data = new();
-    private readonly Mock<IVoiceTenantScope> _tenant = new();
+    private readonly Mock<IVoiceContextLoader> _loader = new();
 
     private readonly VoiceOptions _options = new()
     {
-        Lines = [new VoiceLine { PhoneNumber = OurNumber, OrgId = "org-1", ProjectId = "proj-1" }],
+        Lines = [new VoiceLine { PhoneNumber = OurNumber, OrgId = "org-1", ProjectId = "proj-1", AllowedCallers = [OnCallEngineer] }],
     };
 
     public ConversationRelaySessionTests()
     {
-        _data.Setup(d => d.GetDoraContextAsync("org-1", "proj-1", It.IsAny<CancellationToken>())).ReturnsAsync("CFR 4% [Elite]");
-        _data.Setup(d => d.GetPipelineContextAsync("org-1", "proj-1", It.IsAny<CancellationToken>())).ReturnsAsync("3 runs");
-        _data.Setup(d => d.GetPrContextAsync("org-1", "proj-1", It.IsAny<CancellationToken>())).ReturnsAsync("2 PRs");
+        _loader.Setup(l => l.LoadAsync(It.Is<VoiceLine>(v => v.OrgId == "org-1"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(IVoiceContextLoader.Format("CFR 4% [Elite]", "3 runs", "2 PRs"));
     }
 
     private ConversationRelaySession Session(IVoiceReplyGenerator generator) =>
-        new(_transport, _options, generator, _data.Object, _tenant.Object, NullLogger<ConversationRelaySession>.Instance);
+        new(_transport, _options, generator, _loader.Object, NullLogger<ConversationRelaySession>.Instance);
 
     [Fact]
     public async Task Prompt_StreamsReplyTokensThenLastMarker()
@@ -58,7 +56,7 @@ public class ConversationRelaySessionTests
     }
 
     [Fact]
-    public async Task Setup_ScopesTenantAndPreloadsProjectData()
+    public async Task Setup_PreloadsTheLinesProjectData()
     {
         var generator = new ScriptedGenerator("ok");
         var session = Session(generator);
@@ -70,7 +68,7 @@ public class ConversationRelaySessionTests
         _transport.Close();
         await run;
 
-        _tenant.Verify(t => t.EnterAsync("org-1", It.IsAny<CancellationToken>()), Times.Once);
+        _loader.Verify(l => l.LoadAsync(It.Is<VoiceLine>(v => v.ProjectId == "proj-1"), It.IsAny<CancellationToken>()), Times.Once);
         generator.Calls.Single().Call.PreloadedContext.Should().Contain("CFR 4% [Elite]").And.Contain("3 runs").And.Contain("2 PRs");
         generator.Calls.Single().Call.OrgId.Should().Be("org-1");
     }
@@ -86,14 +84,76 @@ public class ConversationRelaySessionTests
         _transport.Sent.Should().HaveCount(2);
         _transport.Sent[0].Should().Contain(ConversationRelaySession.NotConfiguredMessage);
         _transport.Sent[1].Should().Contain("\"type\":\"end\"");
-        _tenant.VerifyNoOtherCalls();
-        _data.VerifyNoOtherCalls();
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Setup_CallerNotOnTheLinesList_IsTurnedAwayBeforeAnyDataLoads()
+    {
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push($$"""{"type":"setup","callSid":"CA3","from":"+15551234567","to":"{{OurNumber}}","direction":"inbound"}""");
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent[0].Should().Contain(ConversationRelaySession.NotAuthorizedMessage);
+        _transport.Sent[1].Should().Contain("\"type\":\"end\"");
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Setup_InboundFromAConfiguredNumberToAnUnknownOne_DoesNotUseTheCallersLine()
+    {
+        var session = Session(new ScriptedGenerator("unused"));
+
+        // The caller's own number is a configured line, but inbound calls are matched on To only.
+        _transport.Push($$"""{"type":"setup","callSid":"CA4","from":"{{OurNumber}}","to":"+15550000000","direction":"inbound"}""");
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent[0].Should().Contain(ConversationRelaySession.NotConfiguredMessage);
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task LateInterrupt_AfterReplyFinished_TrimsStoredAnswerToWhatWasHeard()
+    {
+        var session = Session(new ScriptedGenerator("Deploys are fine ", "and lead time is forty minutes."));
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"Status?"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+
+        // Generation is done but Twilio is still speaking when the caller cuts in.
+        _transport.Push("""{"type":"interrupt","utteranceUntilInterrupt":"Deploys are fine"}""");
+        _transport.Close();
+        await run;
+
+        session.History.Select(t => t.Text).Should().Equal("Status?", "Deploys are fine");
+    }
+
+    [Fact]
+    public async Task PromptLimit_EndsTheCallPolitely()
+    {
+        _options.MaxPromptsPerCall = 1;
+        var generator = new ScriptedGenerator("ok");
+        var session = Session(generator);
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"One"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+        _transport.Push("""{"type":"prompt","voicePrompt":"Two"}""");
+        await run;
+
+        generator.Calls.Should().ContainSingle();
+        _transport.Sent.Should().Contain(m => m.Contains(ConversationRelaySession.PromptLimitMessage));
+        _transport.Sent[^1].Should().Contain("\"type\":\"end\"");
     }
 
     [Fact]
     public async Task Setup_DataFailure_ApologisesAndEnds()
     {
-        _tenant.Setup(t => t.EnterAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        _loader.Setup(l => l.LoadAsync(It.IsAny<VoiceLine>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("db down"));
         var session = Session(new ScriptedGenerator("unused"));
 
@@ -169,6 +229,8 @@ public class ConversationRelaySessionTests
 
         _transport.Push("""{"type":"prompt","voicePrompt":"Hello?"}""");
         _transport.Push("not json");
+        _transport.Push("[]");
+        _transport.Push("null");
         _transport.Close();
         await session.RunAsync(CancellationToken.None);
 

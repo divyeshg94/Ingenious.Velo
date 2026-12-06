@@ -14,6 +14,7 @@ public abstract record RelayInbound
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return new UnknownMessage(string.Empty);
         var type = Str(root, "type");
 
         return type switch

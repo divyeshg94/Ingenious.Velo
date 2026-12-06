@@ -18,6 +18,7 @@ public class VoiceApiFactory : ApiFactory
     public const string PublicBaseUrl = "https://voice.test.example";
     public const string AuthToken = "test-twilio-auth-token";
     public const string OurNumber = "+15550100001";
+    public const string OnCallEngineer = "+15559990000";
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -31,6 +32,7 @@ public class VoiceApiFactory : ApiFactory
             ["Voice:Lines:0:PhoneNumber"] = OurNumber,
             ["Voice:Lines:0:OrgId"] = "voice-org",
             ["Voice:Lines:0:ProjectId"] = "voice-proj",
+            ["Voice:Lines:0:AllowedCallers:0"] = OnCallEngineer,
         }));
 
         builder.ConfigureServices(services =>
@@ -39,14 +41,15 @@ public class VoiceApiFactory : ApiFactory
             services.AddSingleton<IVoiceReplyGenerator, EchoGenerator>();
 
             // The in-memory test database can't take SQL Server's session context; RLS is covered elsewhere.
-            services.RemoveAll<IVoiceTenantScope>();
-            services.AddScoped<IVoiceTenantScope, NoOpTenantScope>();
+            services.RemoveAll<IVoiceContextLoader>();
+            services.AddSingleton<IVoiceContextLoader, CannedContextLoader>();
         });
     }
 
-    private sealed class NoOpTenantScope : IVoiceTenantScope
+    private sealed class CannedContextLoader : IVoiceContextLoader
     {
-        public Task EnterAsync(string orgId, CancellationToken ct) => Task.CompletedTask;
+        public Task<string> LoadAsync(VoiceLine line, CancellationToken ct) =>
+            Task.FromResult(IVoiceContextLoader.Format("CFR 4% [Elite]", "3 runs", "2 PRs"));
     }
 
     private sealed class EchoGenerator : IVoiceReplyGenerator
@@ -66,7 +69,7 @@ public class VoiceEndpointsIntegrationTests(VoiceApiFactory factory) : IClassFix
     private static readonly Dictionary<string, string> CallForm = new()
     {
         ["CallSid"] = "CA123",
-        ["From"] = "+15559990000",
+        ["From"] = VoiceApiFactory.OnCallEngineer,
         ["To"] = VoiceApiFactory.OurNumber,
         ["Direction"] = "inbound",
     };
@@ -120,6 +123,17 @@ public class VoiceEndpointsIntegrationTests(VoiceApiFactory factory) : IClassFix
         var body = await (await factory.CreateClient().SendAsync(TwimlRequest(form, signature))).Content.ReadAsStringAsync();
 
         body.Should().Contain("<Hangup />").And.NotContain("ConversationRelay");
+    }
+
+    [Fact]
+    public async Task Twiml_FromCallerNotOnTheList_IsTurnedAway()
+    {
+        var form = new Dictionary<string, string>(CallForm) { ["From"] = "+15551234567" };
+        var signature = Sign(VoiceApiFactory.PublicBaseUrl + VoiceEndpoints.TwimlPath, form);
+
+        var body = await (await factory.CreateClient().SendAsync(TwimlRequest(form, signature))).Content.ReadAsStringAsync();
+
+        body.Should().Contain("isn't allowed").And.Contain("<Hangup />").And.NotContain("ConversationRelay");
     }
 
     [Fact]

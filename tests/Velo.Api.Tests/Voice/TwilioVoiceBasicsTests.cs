@@ -78,6 +78,8 @@ public class VoiceEndpointsUrlTests
     [InlineData("https://api.example.com", "https", "/api/voice/twiml", null, "https://api.example.com/api/voice/twiml")]
     [InlineData("https://api.example.com/", "wss", "/api/voice/relay", null, "wss://api.example.com/api/voice/relay")]
     [InlineData("https://host.example.com/velo", "wss", "/api/voice/relay", "?a=1", "wss://host.example.com/velo/api/voice/relay?a=1")]
+    [InlineData("https://api.example.com:8443", "wss", "/api/voice/relay", null, "wss://api.example.com:8443/api/voice/relay")]
+    [InlineData("https://api.example.com:443", "wss", "/api/voice/relay", null, "wss://api.example.com/api/voice/relay")]
     public void BuildPublicUrl_RebuildsTheUrlTwilioSigned(string baseUrl, string scheme, string path, string? query, string expected) =>
         VoiceEndpoints.BuildPublicUrl(baseUrl, scheme, path, query).Should().Be(expected);
 }
@@ -100,6 +102,49 @@ public class VoiceOptionsTests
     [Fact]
     public void FindLine_ReturnsNullForUnknownNumber() =>
         new VoiceOptions().FindLine("+15550100001").Should().BeNull();
+
+    private static readonly VoiceOptions TwoLines = new()
+    {
+        Lines =
+        [
+            new VoiceLine { PhoneNumber = "+15550100001", OrgId = "org-a", AllowedCallers = ["+15559990000", "+15550100002"] },
+            new VoiceLine { PhoneNumber = "+15550100002", OrgId = "org-b", AllowedCallers = ["+15559990000", "+15550100001"] },
+        ],
+    };
+
+    [Fact]
+    public void ResolveLine_Inbound_UsesTheNumberDialled()
+    {
+        var r = TwoLines.ResolveLine("inbound", "+15550100002", "+15550100001");
+        r.Status.Should().Be(LineStatus.Allowed);
+        r.Line!.OrgId.Should().Be("org-a");
+    }
+
+    [Fact]
+    public void ResolveLine_Outbound_UsesTheNumberWeCallFrom()
+    {
+        var r = TwoLines.ResolveLine("outbound-api", "+15550100002", "+15550100001");
+        r.Line!.OrgId.Should().Be("org-b");
+    }
+
+    [Fact]
+    public void ResolveLine_InboundToUnknownNumber_IgnoresAConfiguredCallerNumber() =>
+        TwoLines.ResolveLine("inbound", "+15550100001", "+15557777777").Status.Should().Be(LineStatus.NotConfigured);
+
+    [Fact]
+    public void ResolveLine_CallerNotListed_IsRefused() =>
+        TwoLines.ResolveLine("inbound", "+15551234567", "+15550100001").Status.Should().Be(LineStatus.CallerNotAllowed);
+
+    [Fact]
+    public void ResolveLine_MissingDirection_IsTreatedAsInbound() =>
+        TwoLines.ResolveLine(null, "+15559990000", "+15550100001").Line!.OrgId.Should().Be("org-a");
+
+    [Fact]
+    public void Allows_AnyCallerOnlyWhenExplicitlyEnabled()
+    {
+        new VoiceLine().Allows("+15551234567").Should().BeFalse();
+        new VoiceLine { AllowAnyCaller = true }.Allows("+15551234567").Should().BeTrue();
+    }
 }
 
 public class RelayMessagesTests
@@ -123,6 +168,13 @@ public class RelayMessagesTests
     public void Parse_Interrupt() =>
         RelayInbound.Parse("""{"type":"interrupt","utteranceUntilInterrupt":"Your deploys","durationUntilInterruptMs":900}""")
             .Should().Be(new InterruptMessage("Your deploys"));
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("42")]
+    public void Parse_NonObjectRoot_IsUnknownNotAnException(string json) =>
+        RelayInbound.Parse(json).Should().BeOfType<UnknownMessage>();
 
     [Fact]
     public void Parse_UnknownType() =>

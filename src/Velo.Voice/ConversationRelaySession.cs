@@ -1,6 +1,5 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
-using Velo.Agent;
 
 namespace Velo.Voice;
 
@@ -16,13 +15,14 @@ public sealed class ConversationRelaySession(
     IRelayTransport transport,
     VoiceOptions options,
     IVoiceReplyGenerator replies,
-    IAgentDataProvider data,
-    IVoiceTenantScope tenantScope,
+    IVoiceContextLoader contextLoader,
     ILogger<ConversationRelaySession> logger)
 {
     internal const string NotConfiguredMessage = "Sorry, this number isn't set up for Velo yet. Goodbye.";
+    internal const string NotAuthorizedMessage = "Sorry, this phone number isn't allowed to use this Velo line. Goodbye.";
     internal const string DataUnavailableMessage = "Sorry, I can't reach your project data right now. Please try again in a few minutes.";
     internal const string ErrorFallback = "Sorry, I couldn't get that answer just now. Please try asking again.";
+    internal const string PromptLimitMessage = "We've covered a lot on this call. Call back any time for more. Goodbye.";
     private const int MaxHistoryTurns = 20;
 
     private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -33,6 +33,7 @@ public sealed class ConversationRelaySession(
     private CancellationTokenSource? _replyCts;
     private Task? _replyTask;
     private string? _heardBeforeInterrupt;
+    private int _promptCount;
 
     /// <summary>Conversation so far (exposed for tests and for the post-call summary).</summary>
     public IReadOnlyList<VoiceTurn> History => _history;
@@ -84,6 +85,14 @@ public sealed class ConversationRelaySession(
                 if (said.Length == 0) return true;
 
                 await CancelReplyAsync();
+
+                if (++_promptCount > options.MaxPromptsPerCall)
+                {
+                    logger.LogInformation("VOICE: call {CallSid} reached the per-call question limit", VoiceLog.Safe(_call.CallSid));
+                    await EndCallAsync(PromptLimitMessage, ct);
+                    return false;
+                }
+
                 _history.Add(new VoiceTurn(VoiceSpeaker.Caller, said));
                 TrimHistory();
                 StartReply(_call, ct);
@@ -92,10 +101,13 @@ public sealed class ConversationRelaySession(
             case InterruptMessage interrupt:
                 _heardBeforeInterrupt = interrupt.UtteranceUntilInterrupt;
                 await CancelReplyAsync();
+                // The model may have finished before the caller cut in while Twilio was still speaking:
+                // trim the stored answer to what was actually heard either way.
+                ReconcileLastVeloTurn(interrupt.UtteranceUntilInterrupt);
                 return true;
 
             case ErrorMessage error:
-                logger.LogWarning("VOICE: ConversationRelay reported an error: {Description}", error.Description);
+                logger.LogWarning("VOICE: ConversationRelay reported an error: {Description}", VoiceLog.Safe(error.Description));
                 return true;
 
             default:
@@ -105,49 +117,40 @@ public sealed class ConversationRelaySession(
 
     private async Task<bool> StartCallAsync(SetupMessage setup, CancellationToken ct)
     {
-        // Inbound calls arrive on our number (To); outbound calls we place come from it (From).
-        var line = options.FindLine(setup.To) ?? options.FindLine(setup.From);
-        if (line is null)
+        var resolution = options.ResolveLine(setup.Direction, setup.From, setup.To);
+        if (resolution.Status != LineStatus.Allowed)
         {
-            logger.LogWarning("VOICE: call {CallSid} reached a number with no Velo line configured", setup.CallSid);
-            await SendAsync(RelayOutbound.Text(NotConfiguredMessage, last: true), ct);
-            await SendAsync(RelayOutbound.End(), ct);
+            logger.LogWarning("VOICE: call {CallSid} refused ({Status})", VoiceLog.Safe(setup.CallSid), resolution.Status);
+            await EndCallAsync(
+                resolution.Status == LineStatus.CallerNotAllowed ? NotAuthorizedMessage : NotConfiguredMessage, ct);
             return false;
         }
 
-        string dora, pipelines, prs;
+        var line = resolution.Line!;
+        string preloaded;
         try
         {
-            await tenantScope.EnterAsync(line.OrgId, ct);
-
-            // Preload while the welcome greeting plays, so the first answer needs no database round trip.
-            dora = await data.GetDoraContextAsync(line.OrgId, line.ProjectId, ct);
-            pipelines = await data.GetPipelineContextAsync(line.OrgId, line.ProjectId, ct);
-            prs = await data.GetPrContextAsync(line.OrgId, line.ProjectId, ct);
+            // Loaded while the welcome greeting plays, so the first answer needs no database round trip.
+            preloaded = await contextLoader.LoadAsync(line, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Never leave the caller in dead air: say so and hang up.
-            logger.LogError(ex, "VOICE: could not load project data for call {CallSid}", setup.CallSid);
-            await SendAsync(RelayOutbound.Text(DataUnavailableMessage, last: true), ct);
-            await SendAsync(RelayOutbound.End(), ct);
+            logger.LogError(ex, "VOICE: could not load project data for call {CallSid}", VoiceLog.Safe(setup.CallSid));
+            await EndCallAsync(DataUnavailableMessage, ct);
             return false;
         }
 
-        _call = new VoiceCallContext(setup.CallSid, line.OrgId, line.ProjectId,
-            $"""
-            ## DORA Metrics
-            {dora}
-
-            ## Recent Pipeline Runs
-            {pipelines}
-
-            ## Pull Request Insights
-            {prs}
-            """);
-
-        logger.LogInformation("VOICE: call {CallSid} connected ({Direction})", setup.CallSid, setup.Direction ?? "unknown");
+        _call = new VoiceCallContext(setup.CallSid, line.OrgId, line.ProjectId, preloaded);
+        logger.LogInformation("VOICE: call {CallSid} connected ({Direction})",
+            VoiceLog.Safe(setup.CallSid), VoiceLog.Safe(setup.Direction));
         return true;
+    }
+
+    private async Task EndCallAsync(string message, CancellationToken ct)
+    {
+        await SendAsync(RelayOutbound.Text(message, last: true), ct);
+        await SendAsync(RelayOutbound.End(), ct);
     }
 
     private void StartReply(VoiceCallContext call, CancellationToken sessionCt)
@@ -181,7 +184,7 @@ public sealed class ConversationRelaySession(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "VOICE: reply failed on call {CallSid}", call.CallSid);
+            logger.LogError(ex, "VOICE: reply failed on call {CallSid}", VoiceLog.Safe(call.CallSid));
             try
             {
                 await SendAsync(RelayOutbound.Text(ErrorFallback, last: true), CancellationToken.None);
@@ -198,6 +201,16 @@ public sealed class ConversationRelaySession(
     {
         if (!string.IsNullOrWhiteSpace(text))
             _history.Add(new VoiceTurn(VoiceSpeaker.Velo, text.Trim()));
+    }
+
+    private void ReconcileLastVeloTurn(string heard)
+    {
+        if (_history.Count == 0 || _history[^1].Speaker != VoiceSpeaker.Velo) return;
+
+        if (string.IsNullOrWhiteSpace(heard))
+            _history.RemoveAt(_history.Count - 1);
+        else
+            _history[^1] = new VoiceTurn(VoiceSpeaker.Velo, heard.Trim());
     }
 
     private async Task CancelReplyAsync()
