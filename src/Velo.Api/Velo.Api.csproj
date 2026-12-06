@@ -33,6 +33,7 @@
     <ProjectReference Include="..\Velo.Agent\Velo.Agent.csproj" />
     <ProjectReference Include="..\Velo.Shared\Velo.Shared.csproj" />
     <ProjectReference Include="..\Velo.SQL\Velo.SQL.csproj" />
+    <ProjectReference Include="..\Velo.Voice\Velo.Voice.csproj" />
   </ItemGroup>
 
   <ItemGroup>

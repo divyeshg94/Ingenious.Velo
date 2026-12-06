@@ -1,0 +1,243 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
+using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using Velo.Agent;
+using Velo.Voice;
+using Xunit;
+
+namespace Velo.Api.Tests.Voice;
+
+public class ConversationRelaySessionTests
+{
+    private const string OurNumber = "+15550100001";
+    private const string Setup = $$"""{"type":"setup","callSid":"CA1","from":"+15559990000","to":"{{OurNumber}}","direction":"inbound"}""";
+
+    private readonly FakeTransport _transport = new();
+    private readonly Mock<IAgentDataProvider> _data = new();
+    private readonly Mock<IVoiceTenantScope> _tenant = new();
+
+    private readonly VoiceOptions _options = new()
+    {
+        Lines = [new VoiceLine { PhoneNumber = OurNumber, OrgId = "org-1", ProjectId = "proj-1" }],
+    };
+
+    public ConversationRelaySessionTests()
+    {
+        _data.Setup(d => d.GetDoraContextAsync("org-1", "proj-1", It.IsAny<CancellationToken>())).ReturnsAsync("CFR 4% [Elite]");
+        _data.Setup(d => d.GetPipelineContextAsync("org-1", "proj-1", It.IsAny<CancellationToken>())).ReturnsAsync("3 runs");
+        _data.Setup(d => d.GetPrContextAsync("org-1", "proj-1", It.IsAny<CancellationToken>())).ReturnsAsync("2 PRs");
+    }
+
+    private ConversationRelaySession Session(IVoiceReplyGenerator generator) =>
+        new(_transport, _options, generator, _data.Object, _tenant.Object, NullLogger<ConversationRelaySession>.Instance);
+
+    [Fact]
+    public async Task Prompt_StreamsReplyTokensThenLastMarker()
+    {
+        var generator = new ScriptedGenerator("Change failure ", "rate is four percent.");
+        var session = Session(generator);
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"What's our change failure rate?","last":true}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().Equal(
+            """{"type":"text","token":"Change failure ","last":false}""",
+            """{"type":"text","token":"rate is four percent.","last":false}""",
+            """{"type":"text","token":"","last":true}""");
+
+        session.History.Should().Equal(
+            new VoiceTurn(VoiceSpeaker.Caller, "What's our change failure rate?"),
+            new VoiceTurn(VoiceSpeaker.Velo, "Change failure rate is four percent."));
+    }
+
+    [Fact]
+    public async Task Setup_ScopesTenantAndPreloadsProjectData()
+    {
+        var generator = new ScriptedGenerator("ok");
+        var session = Session(generator);
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"Hi"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+        _transport.Close();
+        await run;
+
+        _tenant.Verify(t => t.EnterAsync("org-1", It.IsAny<CancellationToken>()), Times.Once);
+        generator.Calls.Single().Call.PreloadedContext.Should().Contain("CFR 4% [Elite]").And.Contain("3 runs").And.Contain("2 PRs");
+        generator.Calls.Single().Call.OrgId.Should().Be("org-1");
+    }
+
+    [Fact]
+    public async Task Setup_UnknownNumber_SaysSoAndEndsWithoutTouchingData()
+    {
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push("""{"type":"setup","callSid":"CA2","from":"+15559990000","to":"+15550000000"}""");
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent.Should().HaveCount(2);
+        _transport.Sent[0].Should().Contain(ConversationRelaySession.NotConfiguredMessage);
+        _transport.Sent[1].Should().Contain("\"type\":\"end\"");
+        _tenant.VerifyNoOtherCalls();
+        _data.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Setup_DataFailure_ApologisesAndEnds()
+    {
+        _tenant.Setup(t => t.EnterAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("db down"));
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push(Setup);
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent.Should().HaveCount(2);
+        _transport.Sent[0].Should().Contain(ConversationRelaySession.DataUnavailableMessage);
+        _transport.Sent[1].Should().Contain("\"type\":\"end\"");
+    }
+
+    [Fact]
+    public async Task PartialPrompts_AreJoinedBeforeReplying()
+    {
+        var generator = new ScriptedGenerator("ok");
+        var session = Session(generator);
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"How did ","last":false}""");
+        _transport.Push("""{"type":"prompt","voicePrompt":"the last deploy go?","last":true}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+        _transport.Close();
+        await run;
+
+        generator.Calls.Should().ContainSingle();
+        session.History[0].Text.Should().Be("How did the last deploy go?");
+    }
+
+    [Fact]
+    public async Task Interrupt_CancelsReplyAndKeepsOnlyWhatWasHeard()
+    {
+        var generator = new ScriptedGenerator("Your deploys ", "are fine, ", "and lead time is...") { HoldAfterFirstToken = true };
+        var session = Session(generator);
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"Status?"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("Your deploys"));
+
+        _transport.Push("""{"type":"interrupt","utteranceUntilInterrupt":"Your deploys","durationUntilInterruptMs":800}""");
+        _transport.Push("""{"type":"prompt","voicePrompt":"Just the failure rate."}""");
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+        _transport.Close();
+        await run;
+
+        session.History.Select(t => t.Text).Should().Equal(
+            "Status?", "Your deploys", "Just the failure rate.", "Your deploys are fine, and lead time is...");
+        generator.Calls[0].Cancelled.Should().BeTrue();
+        generator.Calls[1].History.Select(t => t.Text).Should().Equal("Status?", "Your deploys", "Just the failure rate.");
+    }
+
+    [Fact]
+    public async Task ReplyFailure_SpeaksFallbackInsteadOfGoingSilent()
+    {
+        var session = Session(new ScriptedGenerator { Throw = new InvalidOperationException("model down") });
+
+        _transport.Push(Setup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"Status?"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true"));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Single().Should().Contain(ConversationRelaySession.ErrorFallback);
+    }
+
+    [Fact]
+    public async Task PromptBeforeSetup_IsIgnored()
+    {
+        var generator = new ScriptedGenerator("ok");
+        var session = Session(generator);
+
+        _transport.Push("""{"type":"prompt","voicePrompt":"Hello?"}""");
+        _transport.Push("not json");
+        _transport.Close();
+        await session.RunAsync(CancellationToken.None);
+
+        generator.Calls.Should().BeEmpty();
+        _transport.Sent.Should().BeEmpty();
+    }
+
+    // ── Fakes ────────────────────────────────────────────────────────────────
+
+    private sealed class FakeTransport : IRelayTransport
+    {
+        private readonly Channel<string> _inbound = Channel.CreateUnbounded<string>();
+        private readonly ConcurrentQueue<string> _sent = new();
+        private readonly SemaphoreSlim _sentSignal = new(0);
+
+        public List<string> Sent => _sent.ToList();
+
+        public void Push(string message) => _inbound.Writer.TryWrite(message);
+        public void Close() => _inbound.Writer.TryComplete();
+
+        public async Task<string?> ReceiveAsync(CancellationToken ct) =>
+            await _inbound.Reader.WaitToReadAsync(ct) && _inbound.Reader.TryRead(out var m) ? m : null;
+
+        public Task SendAsync(string message, CancellationToken ct)
+        {
+            _sent.Enqueue(message);
+            _sentSignal.Release();
+            return Task.CompletedTask;
+        }
+
+        public Task CloseAsync(CancellationToken ct) => Task.CompletedTask;
+
+        public async Task WaitForSentAsync(Func<string, bool> predicate)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!_sent.Any(predicate))
+                await _sentSignal.WaitAsync(timeout.Token);
+        }
+    }
+
+    private sealed class ScriptedGenerator(params string[] tokens) : IVoiceReplyGenerator
+    {
+        public sealed record Invocation(VoiceCallContext Call, List<VoiceTurn> History)
+        {
+            public bool Cancelled { get; set; }
+        }
+
+        public List<Invocation> Calls { get; } = [];
+        public bool HoldAfterFirstToken { get; init; }
+        public Exception? Throw { get; init; }
+
+        public async IAsyncEnumerable<string> StreamReplyAsync(
+            VoiceCallContext call, IReadOnlyList<VoiceTurn> history, [EnumeratorCancellation] CancellationToken ct)
+        {
+            var invocation = new Invocation(call, history.ToList());
+            Calls.Add(invocation);
+            if (Throw is not null) throw Throw;
+
+            for (var i = 0; i < tokens.Length; i++)
+            {
+                yield return tokens[i];
+
+                // First call only: stall after the first token until cancelled, like a slow model mid-sentence.
+                if (HoldAfterFirstToken && Calls.Count == 1 && i == 0)
+                {
+                    try { await Task.Delay(Timeout.Infinite, ct); }
+                    finally { invocation.Cancelled = ct.IsCancellationRequested; }
+                }
+            }
+        }
+    }
+}
