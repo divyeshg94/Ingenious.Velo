@@ -36,10 +36,12 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
   "FoundryEndpoint": "https://<resource>.services.ai.azure.com/api/projects/<project>",
   "DeploymentName": "<fast chat model deployment>",
   "MaxPromptsPerCall": 40,                         // caps model spend per call
+  "MaxPinAttempts": 3,                             // wrong PINs before Velo hangs up
   "Lines": [
     {
       "PhoneNumber": "+1XXXXXXXXXX", "OrgId": "<org id>", "ProjectId": "<project id>",
-      "AllowedCallers": [ "+1YYYYYYYYYY" ]          // only these numbers get project data
+      "AllowedCallers": [ "+1YYYYYYYYYY" ],         // only these numbers get project data
+      "Pin": "<from Key Vault>"                     // required unless AllowAnyCaller is true
       // "AllowAnyCaller": true                      // ONLY for a line pointing at public demo data
     }
   ]
@@ -48,7 +50,9 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
 
 Inbound calls are matched on the number dialled; calls Velo places are matched on the number
 they come from. Callers not on `AllowedCallers` are turned away before any data is loaded.
-Caller ID can be spoofed, so this is a gate for demo and on-call use, not strong authentication.
+Caller ID can be spoofed, so every line that points at real project data also needs a `Pin`.
+The caller types it on the keypad (then #) or says it, and Velo loads nothing until it matches.
+Three wrong tries end the call. A line with neither `Pin` nor `AllowAnyCaller` is refused outright.
 
 Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/voice/twiml`.
 

@@ -6,13 +6,21 @@ namespace Velo.Voice;
 public static class TwiMLBuilder
 {
     /// <summary>Hands the call to ConversationRelay, which streams speech to and from <paramref name="relayUrl"/>.</summary>
-    public static string ConnectConversationRelay(string relayUrl, string welcomeGreeting, string? ttsVoice = null)
+    /// <param name="keypadInput">
+    /// Turns on DTMF so the caller can type a PIN. Keypresses (and speech) then also cut the greeting short,
+    /// because ConversationRelay doesn't report input during speech unless it interrupts.
+    /// </param>
+    public static string ConnectConversationRelay(string relayUrl, string welcomeGreeting, string? ttsVoice = null, bool keypadInput = false)
     {
+        var interruptBy = keypadInput ? "any" : "speech";
         var relay = new XElement("ConversationRelay",
             new XAttribute("url", relayUrl),
             new XAttribute("welcomeGreeting", welcomeGreeting),
-            new XAttribute("welcomeGreetingInterruptible", "speech"),
-            new XAttribute("interruptible", "speech"));
+            new XAttribute("welcomeGreetingInterruptible", interruptBy),
+            new XAttribute("interruptible", interruptBy));
+
+        if (keypadInput)
+            relay.Add(new XAttribute("dtmfDetection", "true"));
 
         if (!string.IsNullOrWhiteSpace(ttsVoice))
             relay.Add(new XAttribute("voice", ttsVoice));

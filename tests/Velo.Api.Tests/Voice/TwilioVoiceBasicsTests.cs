@@ -64,6 +64,20 @@ public class TwiMLBuilderTests
     }
 
     [Fact]
+    public void ConnectConversationRelay_KeypadInput_TurnsOnDtmfAndLetsKeysInterrupt()
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Enter your PIN", keypadInput: true);
+
+        xml.Should().Contain("dtmfDetection=\"true\"");
+        xml.Should().Contain("welcomeGreetingInterruptible=\"any\"");
+        xml.Should().Contain("interruptible=\"any\"");
+    }
+
+    [Fact]
+    public void ConnectConversationRelay_WithoutKeypad_HasNoDtmf() =>
+        TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi").Should().NotContain("dtmfDetection");
+
+    [Fact]
     public void ConnectConversationRelay_OmitsVoiceWhenNotSet() =>
         TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi").Should().NotContain("voice=");
 
@@ -107,8 +121,8 @@ public class VoiceOptionsTests
     {
         Lines =
         [
-            new VoiceLine { PhoneNumber = "+15550100001", OrgId = "org-a", AllowedCallers = ["+15559990000", "+15550100002"] },
-            new VoiceLine { PhoneNumber = "+15550100002", OrgId = "org-b", AllowedCallers = ["+15559990000", "+15550100001"] },
+            new VoiceLine { PhoneNumber = "+15550100001", OrgId = "org-a", Pin = "1111", AllowedCallers = ["+15559990000", "+15550100002"] },
+            new VoiceLine { PhoneNumber = "+15550100002", OrgId = "org-b", Pin = "2222", AllowedCallers = ["+15559990000", "+15550100001"] },
         ],
     };
 
@@ -140,11 +154,51 @@ public class VoiceOptionsTests
         TwoLines.ResolveLine(null, "+15559990000", "+15550100001").Line!.OrgId.Should().Be("org-a");
 
     [Fact]
+    public void ResolveLine_RealDataLineWithoutPin_IsRefused()
+    {
+        var options = new VoiceOptions { Lines = [new VoiceLine { PhoneNumber = "+15550100001", AllowedCallers = ["+15559990000"] }] };
+        options.ResolveLine("inbound", "+15559990000", "+15550100001").Status.Should().Be(LineStatus.PinNotConfigured);
+    }
+
+    [Fact]
+    public void ResolveLine_PublicDemoLine_NeedsNoPin()
+    {
+        var options = new VoiceOptions { Lines = [new VoiceLine { PhoneNumber = "+15550100001", AllowAnyCaller = true }] };
+        options.ResolveLine("inbound", "+15551234567", "+15550100001").Status.Should().Be(LineStatus.Allowed);
+    }
+
+    [Theory]
+    [InlineData("2468", true)]
+    [InlineData(" 2468", false)]
+    [InlineData("246", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void PinMatches_ExactDigitsOnly(string? entered, bool expected) =>
+        new VoiceLine { Pin = "2468" }.PinMatches(entered).Should().Be(expected);
+
+    [Fact]
     public void Allows_AnyCallerOnlyWhenExplicitlyEnabled()
     {
         new VoiceLine().Allows("+15551234567").Should().BeFalse();
         new VoiceLine { AllowAnyCaller = true }.Allows("+15551234567").Should().BeTrue();
     }
+}
+
+public class SpokenDigitsTests
+{
+    [Theory]
+    [InlineData("Two four six eight.", "2468")]
+    [InlineData("2468", "2468")]
+    [InlineData("1-2-3-4", "1234")]
+    [InlineData("1, 2, 3, 4", "1234")]
+    [InlineData("My PIN is oh five nine one", "0591")]
+    [InlineData("What's our failure rate?", "")]
+    public void Extract_ReadsDigitsFromSpeech(string speech, string expected) =>
+        SpokenDigits.Extract(speech).Should().Be(expected);
+
+    [Fact]
+    public void Extract_CapsLength() =>
+        SpokenDigits.Extract(new string('1', 40)).Should().HaveLength(16);
 }
 
 public class RelayMessagesTests

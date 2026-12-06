@@ -50,10 +50,15 @@ public static class VoiceEndpoints
         }
 
         var resolution = o.ResolveLine(form["Direction"].ToString(), form["From"].ToString(), form["To"].ToString());
+        if (resolution.Status == LineStatus.PinNotConfigured)
+            logger.LogWarning("VOICE: a line without AllowAnyCaller has no PIN set; refusing its calls until one is configured");
         var twiml = resolution.Status switch
         {
             LineStatus.Allowed => TwiMLBuilder.ConnectConversationRelay(
-                BuildPublicUrl(o.PublicBaseUrl, "wss", RelayPath, null), o.WelcomeGreeting, o.TtsVoice),
+                BuildPublicUrl(o.PublicBaseUrl, "wss", RelayPath, null),
+                resolution.Line!.RequiresPin ? o.PinGreeting : o.WelcomeGreeting,
+                o.TtsVoice,
+                keypadInput: resolution.Line!.RequiresPin),
             LineStatus.CallerNotAllowed => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotAuthorizedMessage),
             _ => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotConfiguredMessage),
         };

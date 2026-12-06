@@ -33,6 +33,7 @@ public class VoiceApiFactory : ApiFactory
             ["Voice:Lines:0:OrgId"] = "voice-org",
             ["Voice:Lines:0:ProjectId"] = "voice-proj",
             ["Voice:Lines:0:AllowedCallers:0"] = OnCallEngineer,
+            ["Voice:Lines:0:Pin"] = "2468",
         }));
 
         builder.ConfigureServices(services =>
@@ -98,6 +99,7 @@ public class VoiceEndpointsIntegrationTests(VoiceApiFactory factory) : IClassFix
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/xml");
         body.Should().Contain("<ConversationRelay url=\"wss://voice.test.example/api/voice/relay\"");
+        body.Should().Contain("dtmfDetection=\"true\"").And.Contain("enter your PIN");
     }
 
     [Fact]
@@ -156,14 +158,17 @@ public class VoiceEndpointsIntegrationTests(VoiceApiFactory factory) : IClassFix
 
         using var socket = await client.ConnectAsync(new Uri("ws://localhost" + VoiceEndpoints.RelayPath), CancellationToken.None);
         await SendAsync(socket, $$"""{"type":"setup","callSid":"CA123","from":"+15559990000","to":"{{VoiceApiFactory.OurNumber}}","direction":"inbound"}""");
+        foreach (var d in new[] { "2", "4", "6", "8", "#" })
+            await SendAsync(socket, $$"""{"type":"dtmf","digit":"{{d}}"}""");
         await SendAsync(socket, """{"type":"prompt","voicePrompt":"How are deploys?","last":true}""");
 
         var received = new List<string>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        while (!received.Any(m => m.Contains("\"last\":true")))
+        while (!received.Any(m => m.Contains("\"token\":\"\",\"last\":true")))
             received.Add(await ReceiveAsync(socket, timeout.Token));
 
         received.Should().Equal(
+            """{"type":"text","token":"Thanks, you're in. What would you like to know?","last":true}""",
             """{"type":"text","token":"You asked: ","last":false}""",
             """{"type":"text","token":"How are deploys?","last":false}""",
             """{"type":"text","token":"","last":true}""");

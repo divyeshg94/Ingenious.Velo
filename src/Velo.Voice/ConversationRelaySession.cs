@@ -23,6 +23,11 @@ public sealed class ConversationRelaySession(
     internal const string DataUnavailableMessage = "Sorry, I can't reach your project data right now. Please try again in a few minutes.";
     internal const string ErrorFallback = "Sorry, I couldn't get that answer just now. Please try asking again.";
     internal const string PromptLimitMessage = "We've covered a lot on this call. Call back any time for more. Goodbye.";
+    internal const string PinAcceptedMessage = "Thanks, you're in. What would you like to know?";
+    internal const string PinRetryMessage = "That PIN didn't match. Please try again, then press pound.";
+    internal const string PinPromptMessage = "Please enter your PIN on the keypad, then press pound.";
+    internal const string PinFailedMessage = "That PIN didn't match. Goodbye.";
+    private const int MaxPinDigits = 16;
     private const int MaxHistoryTurns = 20;
 
     private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -34,6 +39,12 @@ public sealed class ConversationRelaySession(
     private Task? _replyTask;
     private string? _heardBeforeInterrupt;
     private int _promptCount;
+
+    private VoiceLine? _line;
+    private string? _callSid;
+    private bool _awaitingPin;
+    private int _pinAttempts;
+    private readonly StringBuilder _pinDigits = new();
 
     /// <summary>Conversation so far (exposed for tests and for the post-call summary).</summary>
     public IReadOnlyList<VoiceTurn> History => _history;
@@ -75,6 +86,31 @@ public sealed class ConversationRelaySession(
         {
             case SetupMessage setup:
                 return await StartCallAsync(setup, ct);
+
+            case DtmfMessage dtmf when _awaitingPin:
+                if (dtmf.Digit == "#")
+                {
+                    var typed = _pinDigits.ToString();
+                    _pinDigits.Clear();
+                    return await CheckPinAsync(typed, ct);
+                }
+                if (dtmf.Digit == "*") _pinDigits.Clear();
+                else if (dtmf.Digit.Length == 1 && char.IsAsciiDigit(dtmf.Digit[0]) && _pinDigits.Length < MaxPinDigits)
+                    _pinDigits.Append(dtmf.Digit);
+                return true;
+
+            case PromptMessage spokenPin when _awaitingPin:
+                _pendingPrompt.Append(spokenPin.VoicePrompt);
+                if (!spokenPin.Last) return true;
+
+                var spokenDigits = SpokenDigits.Extract(_pendingPrompt.ToString());
+                _pendingPrompt.Clear();
+                if (spokenDigits.Length == 0)
+                {
+                    await SendAsync(RelayOutbound.Text(PinPromptMessage, last: true), ct);
+                    return true;
+                }
+                return await CheckPinAsync(spokenDigits, ct);
 
             case PromptMessage prompt when _call is not null:
                 _pendingPrompt.Append(prompt.VoicePrompt);
@@ -126,24 +162,62 @@ public sealed class ConversationRelaySession(
             return false;
         }
 
-        var line = resolution.Line!;
+        _line = resolution.Line!;
+        _callSid = setup.CallSid;
+        logger.LogInformation("VOICE: call {CallSid} connected ({Direction})",
+            VoiceLog.Safe(setup.CallSid), VoiceLog.Safe(setup.Direction));
+
+        if (_line.RequiresPin)
+        {
+            // Nothing about the project is loaded or said until the PIN checks out.
+            _awaitingPin = true;
+            return true;
+        }
+
+        // Loaded while the welcome greeting plays, so the first answer needs no database round trip.
+        return await LoadProjectAsync(ct);
+    }
+
+    private async Task<bool> CheckPinAsync(string entered, CancellationToken ct)
+    {
+        if (_line!.PinMatches(entered))
+        {
+            _awaitingPin = false;
+            logger.LogInformation("VOICE: call {CallSid} passed the PIN check", VoiceLog.Safe(_callSid));
+            if (!await LoadProjectAsync(ct)) return false;
+            await SendAsync(RelayOutbound.Text(PinAcceptedMessage, last: true), ct);
+            return true;
+        }
+
+        _pinAttempts++;
+        logger.LogWarning("VOICE: call {CallSid} entered a wrong PIN (attempt {Attempt})", VoiceLog.Safe(_callSid), _pinAttempts);
+        if (_pinAttempts >= options.MaxPinAttempts)
+        {
+            await EndCallAsync(PinFailedMessage, ct);
+            return false;
+        }
+
+        await SendAsync(RelayOutbound.Text(PinRetryMessage, last: true), ct);
+        return true;
+    }
+
+    private async Task<bool> LoadProjectAsync(CancellationToken ct)
+    {
+        var line = _line!;
         string preloaded;
         try
         {
-            // Loaded while the welcome greeting plays, so the first answer needs no database round trip.
             preloaded = await contextLoader.LoadAsync(line, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Never leave the caller in dead air: say so and hang up.
-            logger.LogError(ex, "VOICE: could not load project data for call {CallSid}", VoiceLog.Safe(setup.CallSid));
+            logger.LogError(ex, "VOICE: could not load project data for call {CallSid}", VoiceLog.Safe(_callSid));
             await EndCallAsync(DataUnavailableMessage, ct);
             return false;
         }
 
-        _call = new VoiceCallContext(setup.CallSid, line.OrgId, line.ProjectId, preloaded);
-        logger.LogInformation("VOICE: call {CallSid} connected ({Direction})",
-            VoiceLog.Safe(setup.CallSid), VoiceLog.Safe(setup.Direction));
+        _call = new VoiceCallContext(_callSid ?? string.Empty, line.OrgId, line.ProjectId, preloaded);
         return true;
     }
 

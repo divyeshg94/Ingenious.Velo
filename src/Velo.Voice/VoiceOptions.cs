@@ -33,6 +33,13 @@ public sealed class VoiceOptions
     public string WelcomeGreeting { get; set; } =
         "Hi, this is Velo On-Call. Ask me how your deployments are doing.";
 
+    /// <summary>Greeting on lines that need a PIN. Keypresses cut it short.</summary>
+    public string PinGreeting { get; set; } =
+        "Hi, this is Velo On-Call. Please enter your PIN on the keypad, then press pound. You can also say it.";
+
+    /// <summary>Wrong PIN entries allowed before Velo hangs up.</summary>
+    public int MaxPinAttempts { get; set; } = 3;
+
     /// <summary>Twilio voice for text-to-speech. Empty uses the ConversationRelay default.</summary>
     public string? TtsVoice { get; set; }
 
@@ -53,6 +60,9 @@ public sealed class VoiceOptions
         var outbound = direction?.StartsWith("outbound", StringComparison.OrdinalIgnoreCase) == true;
         var line = FindLine(outbound ? from : to);
         if (line is null) return new LineResolution(LineStatus.NotConfigured, null);
+
+        // A line with real project data must have a PIN; only a public demo line may go without.
+        if (!line.AllowAnyCaller && !line.RequiresPin) return new LineResolution(LineStatus.PinNotConfigured, line);
 
         var otherParty = outbound ? to : from;
         return line.Allows(otherParty)
@@ -90,6 +100,23 @@ public sealed class VoiceLine
     /// </summary>
     public bool AllowAnyCaller { get; set; }
 
+    /// <summary>
+    /// Digits the caller must enter (keypad or spoken) before any project data is loaded.
+    /// Required on every line except a public demo line (<see cref="AllowAnyCaller"/>).
+    /// Keep it in Key Vault, not appsettings.
+    /// </summary>
+    public string? Pin { get; set; }
+
+    public bool RequiresPin => !string.IsNullOrWhiteSpace(Pin);
+
+    public bool PinMatches(string? entered)
+    {
+        if (!RequiresPin || string.IsNullOrEmpty(entered)) return false;
+        return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.UTF8.GetBytes(Pin!.Trim()),
+            System.Text.Encoding.UTF8.GetBytes(entered));
+    }
+
     public bool Allows(string? phoneNumber)
     {
         if (AllowAnyCaller) return true;
@@ -99,6 +126,6 @@ public sealed class VoiceLine
     }
 }
 
-public enum LineStatus { NotConfigured, CallerNotAllowed, Allowed }
+public enum LineStatus { NotConfigured, PinNotConfigured, CallerNotAllowed, Allowed }
 
 public sealed record LineResolution(LineStatus Status, VoiceLine? Line);

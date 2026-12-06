@@ -13,6 +13,8 @@ public class ConversationRelaySessionTests
 {
     private const string OurNumber = "+15550100001";
     private const string OnCallEngineer = "+15559990000";
+    private const string PinNumber = "+15550100009";
+    private const string PinSetup = $$"""{"type":"setup","callSid":"CA9","from":"{{OnCallEngineer}}","to":"{{PinNumber}}","direction":"inbound"}""";
     private const string Setup = $$"""{"type":"setup","callSid":"CA1","from":"+15559990000","to":"{{OurNumber}}","direction":"inbound"}""";
 
     private readonly FakeTransport _transport = new();
@@ -20,7 +22,13 @@ public class ConversationRelaySessionTests
 
     private readonly VoiceOptions _options = new()
     {
-        Lines = [new VoiceLine { PhoneNumber = OurNumber, OrgId = "org-1", ProjectId = "proj-1", AllowedCallers = [OnCallEngineer] }],
+        Lines =
+        [
+            // Public demo line: anyone may call, no PIN.
+            new VoiceLine { PhoneNumber = OurNumber, OrgId = "org-1", ProjectId = "proj-1", AllowAnyCaller = true },
+            // Real-data line: listed callers only, PIN required.
+            new VoiceLine { PhoneNumber = PinNumber, OrgId = "org-1", ProjectId = "proj-1", AllowedCallers = [OnCallEngineer], Pin = "2468" },
+        ],
     };
 
     public ConversationRelaySessionTests()
@@ -92,7 +100,7 @@ public class ConversationRelaySessionTests
     {
         var session = Session(new ScriptedGenerator("unused"));
 
-        _transport.Push($$"""{"type":"setup","callSid":"CA3","from":"+15551234567","to":"{{OurNumber}}","direction":"inbound"}""");
+        _transport.Push($$"""{"type":"setup","callSid":"CA3","from":"+15551234567","to":"{{PinNumber}}","direction":"inbound"}""");
         await session.RunAsync(CancellationToken.None);
 
         _transport.Sent[0].Should().Contain(ConversationRelaySession.NotAuthorizedMessage);
@@ -111,6 +119,103 @@ public class ConversationRelaySessionTests
 
         _transport.Sent[0].Should().Contain(ConversationRelaySession.NotConfiguredMessage);
         _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Setup_RealDataLineWithoutPin_IsRefused()
+    {
+        _options.Lines.Add(new VoiceLine { PhoneNumber = "+15550100007", OrgId = "org-1", ProjectId = "proj-1", AllowedCallers = [OnCallEngineer] });
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push($$"""{"type":"setup","callSid":"CA7","from":"{{OnCallEngineer}}","to":"+15550100007","direction":"inbound"}""");
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent[0].Should().Contain(ConversationRelaySession.NotConfiguredMessage);
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Pin_TypedCorrectly_UnlocksTheProject()
+    {
+        var generator = new ScriptedGenerator("CFR is four percent.");
+        var session = Session(generator);
+
+        _transport.Push(PinSetup);
+        foreach (var d in new[] { "2", "4", "6", "8", "#" })
+            _transport.Push($$"""{"type":"dtmf","digit":"{{d}}"}""");
+        _transport.Push("""{"type":"prompt","voicePrompt":"What's our failure rate?"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"token\":\"\",\"last\":true"));
+        _transport.Close();
+        await run;
+
+        _transport.Sent[0].Should().Contain(ConversationRelaySession.PinAcceptedMessage);
+        _transport.Sent.Should().Contain(m => m.Contains("CFR is four percent."));
+        _loader.Verify(l => l.LoadAsync(It.IsAny<VoiceLine>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Pin_Spoken_UnlocksTheProject()
+    {
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push(PinSetup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"Two four six eight."}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.PinAcceptedMessage));
+        _transport.Close();
+        await run;
+
+        _loader.Verify(l => l.LoadAsync(It.IsAny<VoiceLine>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Pin_QuestionBeforePin_GetsNoDataAndNoModelCall()
+    {
+        var generator = new ScriptedGenerator("leak");
+        var session = Session(generator);
+
+        _transport.Push(PinSetup);
+        _transport.Push("""{"type":"prompt","voicePrompt":"What's our change failure rate?"}""");
+        _transport.Close();
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent.Should().ContainSingle().Which.Should().Contain(ConversationRelaySession.PinPromptMessage);
+        generator.Calls.Should().BeEmpty();
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Pin_WrongThreeTimes_HangsUpWithoutLoadingData()
+    {
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push(PinSetup);
+        for (var i = 0; i < 3; i++)
+        {
+            _transport.Push("""{"type":"dtmf","digit":"1"}""");
+            _transport.Push("""{"type":"dtmf","digit":"#"}""");
+        }
+        await session.RunAsync(CancellationToken.None);
+
+        _transport.Sent.Count(m => m.Contains(ConversationRelaySession.PinRetryMessage)).Should().Be(2);
+        _transport.Sent[^2].Should().Contain(ConversationRelaySession.PinFailedMessage);
+        _transport.Sent[^1].Should().Contain("\"type\":\"end\"");
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Pin_StarClearsWhatWasTyped()
+    {
+        var session = Session(new ScriptedGenerator("unused"));
+
+        _transport.Push(PinSetup);
+        foreach (var d in new[] { "9", "9", "*", "2", "4", "6", "8", "#" })
+            _transport.Push($$"""{"type":"dtmf","digit":"{{d}}"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.PinAcceptedMessage));
+        _transport.Close();
+        await run;
     }
 
     [Fact]
