@@ -13,6 +13,7 @@ using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
 using Velo.Agent;
 using Velo.Api.Interface;
+using Velo.Voice;
 
 // Bootstrap logger — console only, used until the host is built and
 // the full configuration (including MSSqlServer sink) is loaded.
@@ -80,6 +81,10 @@ try
     builder.Services.AddScoped<IAgentService, AgentService>();
     builder.Services.AddScoped<IAgentConfigService, AgentConfigService>();
     builder.Services.AddScoped<IAgentDataProvider, DbAgentDataProvider>();
+
+    // Velo On-Call (Twilio ConversationRelay). Endpoints are mapped only when Voice:Enabled is true.
+    builder.Services.AddVeloVoice(builder.Configuration);
+    builder.Services.AddSingleton<IVoiceContextLoader, VoiceContextLoader>();
     builder.Services.AddScoped<IConnectionService, ConnectionService>();
     builder.Services.AddScoped<IMetricsRepository, MetricsRepository>();
     builder.Services.AddScoped<IProjectService, ProjectService>();
@@ -373,6 +378,12 @@ try
                 }
             });
         });
+    }
+
+    if (app.Configuration.IsVoiceEnabled())
+    {
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
+        app.MapVeloVoice();
     }
 
     app.MapControllers();
