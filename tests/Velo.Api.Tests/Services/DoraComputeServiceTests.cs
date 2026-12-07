@@ -469,7 +469,10 @@ public class DoraComputeServiceTests
     }
 
     [Theory]
-    [InlineData(10, "Elite")]   // 10% ≤ 15% → Elite
+    [InlineData(0, "Elite")]    // 0% ≤ 5% → Elite
+    [InlineData(5, "Elite")]    // 5% ≤ 5% → Elite (boundary)
+    [InlineData(6, "High")]     // 6% > 5% → High
+    [InlineData(10, "High")]    // 10% > 5% → High (was Elite under the old 15% cutoff)
     [InlineData(20, "High")]    // 20% ≤ 30% → High
     [InlineData(40, "Medium")]  // 40% ≤ 45% → Medium
     [InlineData(50, "Low")]     // 50% > 45% → Low
