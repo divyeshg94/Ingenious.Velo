@@ -5,6 +5,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Velo.Voice;
+using Velo.Voice.OnCall;
 using Xunit;
 
 namespace Velo.Api.Tests.Voice;
@@ -19,6 +20,8 @@ public class ConversationRelaySessionTests
 
     private readonly FakeTransport _transport = new();
     private readonly Mock<IVoiceContextLoader> _loader = new();
+    private readonly InMemoryOnCallIncidentStore _incidents = new();
+    private readonly Mock<IIncidentWorkItemCreator> _workItems = new();
 
     private readonly VoiceOptions _options = new()
     {
@@ -27,7 +30,11 @@ public class ConversationRelaySessionTests
             // Public demo line: anyone may call, no PIN.
             new VoiceLine { PhoneNumber = OurNumber, OrgId = "org-1", ProjectId = "proj-1", AllowAnyCaller = true },
             // Real-data line: listed callers only, PIN required.
-            new VoiceLine { PhoneNumber = PinNumber, OrgId = "org-1", ProjectId = "proj-1", AllowedCallers = [OnCallEngineer], Pin = "2468" },
+            new VoiceLine
+            {
+                PhoneNumber = PinNumber, OrgId = "org-1", ProjectId = "proj-1", AllowedCallers = [OnCallEngineer], Pin = "2468",
+                OnCallNumber = OnCallEngineer, AdoWorkItemToken = "fake-test-token",
+            },
         ],
     };
 
@@ -38,7 +45,218 @@ public class ConversationRelaySessionTests
     }
 
     private ConversationRelaySession Session(IVoiceReplyGenerator generator) =>
-        new(_transport, _options, generator, _loader.Object, NullLogger<ConversationRelaySession>.Instance);
+        new(_transport, _options, generator, _loader.Object, _incidents, _workItems.Object, NullLogger<ConversationRelaySession>.Instance);
+
+    // ── On-call calls about a failed deploy ─────────────────────────────────────
+
+    private const string OnCallSetup = $$"""{"type":"setup","callSid":"CA50","from":"{{PinNumber}}","to":"{{OnCallEngineer}}","direction":"outbound-api"}""";
+
+    private static readonly FailedDeployment Failure = new(
+        "org-1", "proj-1", "Deploy to Prod", "20261207.3", DateTimeOffset.Parse("2026-12-07T09:00:00Z"), "Dana Lee",
+        DateTimeOffset.Parse("2026-12-06T18:00:00Z"),
+        [new IncidentPullRequest(112, "Move retries into the queue client"), new IncidentPullRequest(109, "Bump EF Core")]);
+
+    private static string Prompt(string text) => $$"""{"type":"prompt","voicePrompt":"{{text}}","last":true}""";
+
+    private async Task<(ConversationRelaySession Session, Task Run)> AnsweredOnCallAsync(ScriptedGenerator generator)
+    {
+        _incidents.Add("CA50", Failure);
+        var session = Session(generator);
+        _transport.Push(OnCallSetup);
+        foreach (var d in "2468#") _transport.Push($$"""{"type":"dtmf","digit":"{{d}}"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("Should I open an incident"));
+        return (session, run);
+    }
+
+    [Fact]
+    public async Task OnCall_AfterPin_NamesTheFailureAndThePrsThenAsks()
+    {
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+        _transport.Close();
+        await run;
+
+        var brief = _transport.Sent.Single(m => m.Contains("Should I open an incident"));
+        brief.Should().Contain("you're in").And.Contain("Deploy to Prod").And.Contain("20261207.3")
+            .And.Contain("number 112, Move retries into the queue client").And.Contain("number 109, Bump EF Core");
+        _workItems.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnCall_BeforePin_SaysNothingAboutTheFailure()
+    {
+        _incidents.Add("CA50", Failure);
+        var session = Session(new ScriptedGenerator("unused"));
+        _transport.Push(OnCallSetup);
+        _transport.Push(Prompt("yes"));
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.PinPromptMessage));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().NotContain(m => m.Contains("Deploy to Prod"));
+        _workItems.VerifyNoOtherCalls();
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnCall_SpokenYes_OpensTheWorkItemWithoutTheModel()
+    {
+        _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>())).ReturnsAsync(4242);
+        var generator = new ScriptedGenerator("unused");
+        var (session, run) = await AnsweredOnCallAsync(generator);
+
+        _transport.Push(Prompt("Yes, please."));
+        await _transport.WaitForSentAsync(m => m.Contains("work item 4242"));
+        _transport.Close();
+        await run;
+
+        _workItems.Verify(w => w.CreateAsync(It.Is<VoiceLine>(l => l.PhoneNumber == PinNumber), Failure, It.IsAny<CancellationToken>()), Times.Once);
+        generator.Calls.Should().BeEmpty();
+        session.History.Should().Contain(new VoiceTurn(VoiceSpeaker.Caller, "Yes, please."));
+    }
+
+    [Fact]
+    public async Task OnCall_AfterOpening_TheModelSeesTheWorkItem()
+    {
+        _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>())).ReturnsAsync(4242);
+        var generator = new ScriptedGenerator("It's open.");
+        var (_, run) = await AnsweredOnCallAsync(generator);
+
+        _transport.Push(Prompt("yes"));
+        await _transport.WaitForSentAsync(m => m.Contains("work item 4242"));
+        _transport.Push(Prompt("What failed?"));
+        await _transport.WaitForSentAsync(m => m.Contains("It's open."));
+        _transport.Close();
+        await run;
+
+        var context = generator.Calls.Single().Call.PreloadedContext;
+        context.Should().Contain("CFR 4% [Elite]").And.Contain("Deploy to Prod").And.Contain("opened as work item 4242");
+    }
+
+    [Fact]
+    public async Task OnCall_SpokenNo_OpensNothing()
+    {
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("No, not yet."));
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.IncidentDeclinedMessage));
+        _transport.Close();
+        await run;
+
+        _workItems.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnCall_UnclearTwice_AsksOnceMoreThenAnswersAsAQuestionAndOpensNothing()
+    {
+        var generator = new ScriptedGenerator("The last good deploy was yesterday.");
+        var (_, run) = await AnsweredOnCallAsync(generator);
+
+        _transport.Push(Prompt("Hmm, when was the last good one?"));
+        await _transport.WaitForSentAsync(m => m.Contains("didn't catch that"));
+        _transport.Push(Prompt("When was the last good deploy?"));
+        await _transport.WaitForSentAsync(m => m.Contains("yesterday"));
+        _transport.Push(Prompt("ok"));
+        await _transport.WaitForSentAsync(_ => _transport.Sent.Count(x => x.Contains("yesterday")) >= 2);
+        _transport.Close();
+        await run;
+
+        // "ok" after the question was dropped is just a remark, not a yes.
+        _workItems.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnCall_MixedAnswer_IsNotAYes()
+    {
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("yes, I mean no"));
+        await _transport.WaitForSentAsync(m => m.Contains("didn't catch that"));
+        _transport.Close();
+        await run;
+
+        _workItems.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnCall_AskingLater_GetsTheQuestionAgainThenOpensOnYes()
+    {
+        _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>())).ReturnsAsync(77);
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("no"));
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.IncidentDeclinedMessage));
+        _transport.Push(Prompt("Actually, open an incident."));
+        await _transport.WaitForSentAsync(m => _transport.Sent.Count(x => x.Contains("Should I open an incident")) >= 2);
+        _workItems.VerifyNoOtherCalls();
+
+        _transport.Push(Prompt("yes"));
+        await _transport.WaitForSentAsync(m => m.Contains("work item 77"));
+        _transport.Close();
+        await run;
+
+        _workItems.Verify(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task OnCall_CreatorFails_SaysNothingWasOpened()
+    {
+        _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("401"));
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("yes"));
+        await _transport.WaitForSentAsync(m => m.Contains("nothing was opened"));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().NotContain(m => m.Contains("Done. I opened"));
+    }
+
+    [Fact]
+    public async Task OnCall_LineWithoutAdoToken_SaysItCannotOpenOne()
+    {
+        _options.Lines[1].AdoWorkItemToken = null;
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("yes"));
+        await _transport.WaitForSentAsync(m => m.Contains("can't open work items from this line"));
+        _transport.Close();
+        await run;
+
+        _workItems.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnCall_IncidentForAnotherProject_IsIgnored()
+    {
+        _incidents.Add("CA50", Failure with { OrgId = "org-2" });
+        var session = Session(new ScriptedGenerator("unused"));
+        _transport.Push(OnCallSetup);
+        foreach (var d in "2468#") _transport.Push($$"""{"type":"dtmf","digit":"{{d}}"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.PinAcceptedMessage));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().NotContain(m => m.Contains("Deploy to Prod"));
+    }
+
+    [Fact]
+    public async Task OnCall_InboundCallWithAKnownCallSid_GetsNoIncident()
+    {
+        _incidents.Add("CA9", Failure);
+        var session = Session(new ScriptedGenerator("unused"));
+        _transport.Push(PinSetup);
+        foreach (var d in "2468#") _transport.Push($$"""{"type":"dtmf","digit":"{{d}}"}""");
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.PinAcceptedMessage));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().NotContain(m => m.Contains("Deploy to Prod"));
+    }
 
     [Fact]
     public async Task Prompt_StreamsReplyTokensThenLastMarker()

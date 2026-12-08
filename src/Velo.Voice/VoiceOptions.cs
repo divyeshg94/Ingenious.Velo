@@ -17,8 +17,17 @@ public sealed class VoiceOptions
     /// </summary>
     public string PublicBaseUrl { get; set; } = string.Empty;
 
-    /// <summary>Twilio account auth token; used only to validate X-Twilio-Signature. Keep in Key Vault.</summary>
+    /// <summary>Twilio account auth token: validates X-Twilio-Signature and authenticates outbound calls. Keep in Key Vault.</summary>
     public string TwilioAuthToken { get; set; } = string.Empty;
+
+    /// <summary>Twilio Account SID. Needed only to place on-call calls.</summary>
+    public string TwilioAccountSid { get; set; } = string.Empty;
+
+    /// <summary>Minimum minutes between on-call calls from one line, so a flapping pipeline can't ring someone nonstop.</summary>
+    public int OnCallCooldownMinutes { get; set; } = 15;
+
+    /// <summary>Greeting for a call Velo places about a failed deploy.</summary>
+    public string OnCallGreeting { get; set; } = "Hi, this is Velo On-Call. A deployment just failed.";
 
     /// <summary>Microsoft Foundry project endpoint used for voice replies.</summary>
     public string FoundryEndpoint { get; set; } = string.Empty;
@@ -70,6 +79,13 @@ public sealed class VoiceOptions
             : new LineResolution(LineStatus.CallerNotAllowed, line);
     }
 
+    /// <summary>The line that rings someone when this project's deployment fails, if one is set up.</summary>
+    public VoiceLine? FindOnCallLine(string orgId, string projectId) =>
+        Lines.FirstOrDefault(l =>
+            !string.IsNullOrWhiteSpace(l.OnCallNumber) &&
+            string.Equals(l.OrgId, orgId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(l.ProjectId, projectId, StringComparison.OrdinalIgnoreCase));
+
     public VoiceLine? FindLine(string? phoneNumber)
     {
         if (string.IsNullOrWhiteSpace(phoneNumber)) return null;
@@ -108,6 +124,24 @@ public sealed class VoiceLine
     public string? Pin { get; set; }
 
     public bool RequiresPin => !string.IsNullOrWhiteSpace(Pin);
+
+    /// <summary>
+    /// Number Velo calls when this project's deployment fails. Must also be in
+    /// <see cref="AllowedCallers"/> (or the line must allow any caller). Empty means no on-call calls.
+    /// </summary>
+    public string? OnCallNumber { get; set; }
+
+    /// <summary>
+    /// Azure DevOps personal access token with Work Items (Read and write) scope only, used to open the
+    /// incident after the engineer says yes. Keep it in Key Vault. Empty means Velo can't open incidents.
+    /// </summary>
+    public string? AdoWorkItemToken { get; set; }
+
+    /// <summary>Work item type for incidents. Bug by default; use Issue for Basic-process projects.</summary>
+    public string IncidentWorkItemType { get; set; } = "Bug";
+
+    /// <summary>Azure DevOps base URL. Only changed in tests.</summary>
+    public string AdoBaseUrl { get; set; } = "https://dev.azure.com";
 
     public bool PinMatches(string? entered)
     {
