@@ -107,6 +107,15 @@ public sealed partial class OnCallDialogue
     {
         if (_awaiting is { } step)
         {
+            // "Yes, open an incident" while the rollback question waits is about the incident, not a yes to
+            // the rollback: a named different step is asked about first, and this question comes back after.
+            if (AskedFor(said) is { } other && other != step)
+            {
+                _awaiting = null;
+                _queue.Insert(0, step);
+                return ResumeAfter(Request(other));
+            }
+
             switch (SpokenConfirmation.Classify(said, EchoWords(step)))
             {
                 case ConfirmationAnswer.Yes:
@@ -120,13 +129,6 @@ public sealed partial class OnCallDialogue
                     return Declined(step) + " " + FollowUp();
 
                 default:
-                    // "Roll back first" while the incident question waits: ask that one now, this one after.
-                    if (AskedFor(said) is { } other && other != step)
-                    {
-                        _awaiting = null;
-                        _queue.Insert(0, step);
-                        return Request(other);
-                    }
                     if (!_reasked)
                     {
                         _reasked = true;
@@ -183,6 +185,9 @@ public sealed partial class OnCallDialogue
     }
 
     private string FollowUp() => _offScript ? WhatElse : AskNext();
+
+    /// <summary>After a request that only got a status (not set up, already done), ask the interrupted question again.</summary>
+    private string ResumeAfter(string answer) => _awaiting is null ? answer + " " + AskNext() : answer;
 
     private string Ask(OnCallStep step)
     {
@@ -270,8 +275,9 @@ public sealed partial class OnCallDialogue
         {
             _logger.LogError(ex, "VOICE ONCALL: {Step} failed on call {CallSid}", step, VoiceLog.Safe(_callSid));
             // Only a definite refusal (or a step that never left Velo) means nothing happened. A timeout or an
-            // unreadable response may have gone through, so say the result is unknown and never retry it on this call.
-            var definite = ex is HttpRequestException { StatusCode: not null } or InvalidOperationException;
+            // unreadable response, even after a success status, may have gone through, so say the result is
+            // unknown and never retry it on this call.
+            var definite = ex is HttpRequestException { StatusCode: not null } or ActionNotAttemptedException;
             if (!definite) _state[step] = StepState.Unknown;
             return step switch
             {

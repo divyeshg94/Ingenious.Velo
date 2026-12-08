@@ -131,6 +131,37 @@ public class OnCallDialogueTests
     }
 
     [Fact]
+    public async Task YesNamingAnotherStep_IsNotAYesToTheQuestionWaiting()
+    {
+        var d = Dialogue();
+        d.Opening();
+        await d.HandleTurnAsync("no", default);
+        d.Awaiting.Should().Be(OnCallStep.Rollback);
+
+        (await d.HandleTurnAsync("yes, open an incident", default)).Should().Be(FailedDeployment.IncidentQuestion);
+        d.Awaiting.Should().Be(OnCallStep.OpenIncident);
+        _rollback.VerifyNoOtherCalls();
+
+        _workItems.Setup(w => w.CreateAsync(_line, Failure, It.IsAny<CancellationToken>())).ReturnsAsync(7);
+        (await d.HandleTurnAsync("yes", default)).Should().Contain("work item 7").And.Contain("Should I start the Rollback Prod pipeline");
+        _rollback.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AskingForAStepThatOnlyGetsAStatus_ComesBackToTheQuestionWaiting()
+    {
+        _line.Contacts = [];
+        _workItems.Setup(w => w.CreateAsync(_line, Failure, It.IsAny<CancellationToken>())).ReturnsAsync(7);
+        var d = Dialogue();
+        d.Opening();
+
+        (await d.HandleTurnAsync("call the author", default)).Should()
+            .Be(OnCallDialogue.AuthorNotAvailable + " " + FailedDeployment.IncidentQuestion);
+        d.Awaiting.Should().Be(OnCallStep.OpenIncident);
+        (await d.HandleTurnAsync("yes", default)).Should().Contain("work item 7");
+    }
+
+    [Fact]
     public async Task AskingToCallTheAuthor_ByNameOrRole_AsksTheAuthorQuestion()
     {
         var d = Dialogue();
@@ -200,6 +231,33 @@ public class OnCallDialogueTests
         await d.HandleTurnAsync("no", default);
         (await d.HandleTurnAsync("roll back", default)).Should().Contain("Should I start");
         (await d.HandleTurnAsync("yes", default)).Should().Contain("run 5");
+    }
+
+    [Fact]
+    public async Task FailureAfterTheRequestWasSent_IsUnknown_NotAFailure()
+    {
+        _rollback.Setup(r => r.StartAsync(_line, Failure, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("The requested operation requires an element of type 'Number'"));
+        var d = Dialogue();
+        d.Opening();
+        await d.HandleTurnAsync("no", default);
+
+        (await d.HandleTurnAsync("yes", default)).Should().StartWith(OnCallDialogue.RollbackUncertain);
+        await d.HandleTurnAsync("no", default);
+        (await d.HandleTurnAsync("roll back", default)).Should().Be(OnCallDialogue.StillUncertain);
+        _rollback.Verify(r => r.StartAsync(_line, Failure, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ActionNeverAttempted_IsReportedAsNothingHappened()
+    {
+        _rollback.Setup(r => r.StartAsync(_line, Failure, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ActionNotAttemptedException("not set up"));
+        var d = Dialogue();
+        d.Opening();
+        await d.HandleTurnAsync("no", default);
+
+        (await d.HandleTurnAsync("yes", default)).Should().StartWith(OnCallDialogue.RollbackFailed);
     }
 
     [Fact]
@@ -305,7 +363,7 @@ public class AdoPipelineClientTests
         var line = Line();
         line.RollbackPipelineId = null;
         var act = () => new AdoRollbackStarter(new HttpClient(handler)).StartAsync(line, Failure, default);
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        await act.Should().ThrowAsync<ActionNotAttemptedException>();
         handler.Requests.Should().BeEmpty();
     }
 
@@ -368,7 +426,7 @@ public class AuthorCallerTests
     public async Task AuthorWhoIsNotAContact_IsNeverCalled()
     {
         var act = () => Caller().CallAsync(_line, Failure, Pr with { AuthorId = "eve@contoso.com" }, default);
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        await act.Should().ThrowAsync<ActionNotAttemptedException>();
         _placer.VerifyNoOtherCalls();
     }
 }

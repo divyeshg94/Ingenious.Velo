@@ -24,9 +24,9 @@ public sealed class AuthorCaller(
     public async Task<string> CallAsync(VoiceLine line, FailedDeployment deployment, IncidentPullRequest pr, CancellationToken ct)
     {
         var number = line.FindContactNumber(pr.AuthorId)
-                     ?? throw new InvalidOperationException("The PR author isn't one of this line's contacts.");
+                     ?? throw new ActionNotAttemptedException("The PR author isn't one of this line's contacts.");
         if (string.IsNullOrWhiteSpace(line.OnCallNumber))
-            throw new InvalidOperationException("The line has no on-call number to connect the author to.");
+            throw new ActionNotAttemptedException("The line has no on-call number to connect the author to.");
 
         var url = VoiceEndpoints.BuildPublicUrl(options.Value.PublicBaseUrl, "https", VoiceEndpoints.AuthorTwimlPath, null);
         var callSid = await placer.PlaceCallAsync(line.PhoneNumber, number, url, ct);

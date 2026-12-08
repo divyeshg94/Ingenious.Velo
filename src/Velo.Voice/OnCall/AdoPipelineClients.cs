@@ -73,7 +73,7 @@ public sealed class AdoRollbackStarter(HttpClient http) : IRollbackStarter
     public async Task<StartedRun> StartAsync(VoiceLine line, FailedDeployment deployment, CancellationToken ct)
     {
         if (!line.CanRollBack)
-            throw new InvalidOperationException("This line has no RollbackPipelineId or AdoPipelineToken, so Velo can't start a rollback.");
+            throw new ActionNotAttemptedException("This line has no RollbackPipelineId or AdoPipelineToken, so Velo can't start a rollback.");
 
         using var request = new HttpRequestMessage(HttpMethod.Post,
             $"{AdoRest.ProjectUrl(line)}/_apis/pipelines/{line.RollbackPipelineId}/runs?api-version={AdoRest.ApiVersion}")
