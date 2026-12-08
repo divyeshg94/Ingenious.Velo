@@ -42,7 +42,12 @@ public static partial class SpokenConfirmation
 
     private static readonly string[] UnsurePhrases = ["not sure", "don't know", "no idea", "dunno", "unsure"];
 
-    public static ConfirmationAnswer Classify(string? spoken)
+    /// <param name="spoken">What the caller said.</param>
+    /// <param name="echoWords">
+    /// Words that only repeat the question back ("yes, roll back", "yes, call Dana"). They may appear in a
+    /// yes, but never make one on their own: a yes word is still required.
+    /// </param>
+    public static ConfirmationAnswer Classify(string? spoken, IReadOnlyCollection<string>? echoWords = null)
     {
         if (string.IsNullOrWhiteSpace(spoken)) return ConfirmationAnswer.Unclear;
         var text = spoken.ToLowerInvariant().Replace('’', '\'');
@@ -57,7 +62,7 @@ public static partial class SpokenConfirmation
 
         var negated = words.Any(IsNegation) || joined.Contains(" do not ");
         var affirmative = words.Count <= MaxAffirmativeWords
-                          && words.All(AffirmativeVocabulary.Contains)
+                          && words.All(w => AffirmativeVocabulary.Contains(w) || echoWords?.Contains(w) == true)
                           && (words.Any(CoreYesWords.Contains) || YesPhrases.Any(p => joined.Contains($" {p} ")));
 
         if (affirmative && !negated) return ConfirmationAnswer.Yes;

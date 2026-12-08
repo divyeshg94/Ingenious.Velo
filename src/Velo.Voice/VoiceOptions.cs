@@ -140,6 +140,40 @@ public sealed class VoiceLine
     /// <summary>Work item type for incidents. Bug by default; use Issue for Basic-process projects.</summary>
     public string IncidentWorkItemType { get; set; } = "Bug";
 
+    /// <summary>
+    /// Azure DevOps personal access token with Build (Read and execute) and Code (Read) scopes, used to look
+    /// up who wrote each PR and to start the rollback pipeline after the engineer says yes. Keep it in Key Vault.
+    /// Empty means no author names, no author calls and no rollback.
+    /// </summary>
+    public string? AdoPipelineToken { get; set; }
+
+    /// <summary>
+    /// Id of the pipeline Velo starts when the engineer says yes to a rollback. That pipeline holds the team's own
+    /// rollback (for example swapping deployment slots back). Empty means Velo never offers a rollback.
+    /// </summary>
+    public int? RollbackPipelineId { get; set; }
+
+    /// <summary>Name Velo says for the rollback pipeline, for example "Rollback Prod". Optional.</summary>
+    public string? RollbackPipelineName { get; set; }
+
+    /// <summary>
+    /// People Velo may call in about their PR, matched on their Azure DevOps unique name (usually their
+    /// sign-in email). Nobody else is ever called.
+    /// </summary>
+    public List<VoiceContact> Contacts { get; set; } = [];
+
+    public bool CanRollBack => RollbackPipelineId is > 0 && !string.IsNullOrWhiteSpace(AdoPipelineToken);
+
+    /// <summary>The phone number for an Azure DevOps user, if they are one of this line's contacts.</summary>
+    public string? FindContactNumber(string? adoUniqueName)
+    {
+        if (string.IsNullOrWhiteSpace(adoUniqueName)) return null;
+        return Contacts.FirstOrDefault(c =>
+                string.Equals(c.AdoUser?.Trim(), adoUniqueName.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(c.PhoneNumber))
+            ?.PhoneNumber;
+    }
+
     /// <summary>Azure DevOps base URL. Only changed in tests.</summary>
     public string AdoBaseUrl { get; set; } = "https://dev.azure.com";
 
@@ -158,6 +192,16 @@ public sealed class VoiceLine
         var normalized = VoiceOptions.NormalizePhone(phoneNumber);
         return AllowedCallers.Any(c => VoiceOptions.NormalizePhone(c) == normalized);
     }
+}
+
+/// <summary>Someone Velo may call in about a failed deploy.</summary>
+public sealed class VoiceContact
+{
+    /// <summary>Azure DevOps unique name, usually the sign-in email.</summary>
+    public string AdoUser { get; set; } = string.Empty;
+
+    /// <summary>E.164 phone number.</summary>
+    public string PhoneNumber { get; set; } = string.Empty;
 }
 
 public enum LineStatus { NotConfigured, PinNotConfigured, CallerNotAllowed, Allowed }

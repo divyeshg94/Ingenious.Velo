@@ -15,8 +15,14 @@ public sealed class FailedDeployCaller(
     IOptions<VoiceOptions> options,
     ITwilioCallPlacer placer,
     IOnCallIncidentStore store,
+    IPullRequestAuthorLookup authors,
     ILogger<FailedDeployCaller> logger) : IFailedDeployCaller
 {
+    /// <summary>How many of the newest PRs get their author looked up.</summary>
+    internal const int MaxAuthorLookups = 5;
+
+    private static readonly TimeSpan AuthorLookupBudget = TimeSpan.FromSeconds(8);
+
     public async Task<OnCallOutcome> CallAsync(FailedDeployment deployment, CancellationToken ct)
     {
         var o = options.Value;
@@ -41,6 +47,8 @@ public sealed class FailedDeployCaller(
             return OnCallOutcome.CoolingDown;
         }
 
+        deployment = await WithAuthorsAsync(line, deployment, ct);
+
         try
         {
             var twimlUrl = VoiceEndpoints.BuildPublicUrl(o.PublicBaseUrl, "https", VoiceEndpoints.TwimlPath, null);
@@ -55,6 +63,31 @@ public sealed class FailedDeployCaller(
             store.ReleaseLine(line.PhoneNumber);
             logger.LogError(ex, "VOICE ONCALL: could not place the on-call call for {Pipeline}", VoiceLog.Safe(deployment.PipelineName));
             return OnCallOutcome.CallFailed;
+        }
+    }
+
+    /// <summary>Adds who wrote each PR, so the call can name them. Best effort: the call goes out without them on any failure.</summary>
+    private async Task<FailedDeployment> WithAuthorsAsync(VoiceLine line, FailedDeployment deployment, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(line.AdoPipelineToken) || deployment.PullRequests.Count == 0) return deployment;
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(AuthorLookupBudget);
+            var ids = deployment.PullRequests.Take(MaxAuthorLookups).Select(p => p.PrId).ToList();
+            var found = await authors.FindAuthorsAsync(line, ids, budget.Token);
+            return deployment with
+            {
+                PullRequests = deployment.PullRequests
+                    .Select(p => found.TryGetValue(p.PrId, out var a) ? p with { AuthorName = a.DisplayName, AuthorId = a.UniqueName } : p)
+                    .ToList(),
+            };
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "VOICE ONCALL: couldn't look up PR authors for {Pipeline}; calling without them",
+                VoiceLog.Safe(deployment.PipelineName));
+            return deployment;
         }
     }
 }

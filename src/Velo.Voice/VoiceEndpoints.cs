@@ -13,6 +13,12 @@ public static class VoiceEndpoints
 {
     public const string TwimlPath = "/api/voice/twiml";
     public const string RelayPath = "/api/voice/relay";
+    public const string AuthorTwimlPath = "/api/voice/author-twiml";
+    public const string AuthorConnectPath = "/api/voice/author-connect";
+
+    internal const string AuthorNoKeyMessage = "No problem. Goodbye.";
+    internal const string AuthorConnectingMessage = "Connecting you now.";
+    internal const string AuthorUnknownCallMessage = "Sorry, this call has expired. Goodbye.";
 
     /// <summary>Registers Velo On-Call services. Endpoints are only mapped when Voice:Enabled is true.</summary>
     public static IServiceCollection AddVeloVoice(this IServiceCollection services, IConfiguration configuration)
@@ -22,6 +28,9 @@ public static class VoiceEndpoints
         services.AddSingleton<IOnCallIncidentStore>(_ => new InMemoryOnCallIncidentStore(TimeProvider.System));
         services.AddHttpClient<ITwilioCallPlacer, TwilioRestCallPlacer>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<IIncidentWorkItemCreator, AdoIncidentWorkItemCreator>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        services.AddHttpClient<IRollbackStarter, AdoRollbackStarter>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        services.AddHttpClient<IPullRequestAuthorLookup, AdoPullRequestAuthorLookup>(c => c.Timeout = TimeSpan.FromSeconds(10));
+        services.AddSingleton<IAuthorCaller, AuthorCaller>();
         services.AddSingleton<IFailedDeployCaller, FailedDeployCaller>();
         return services;
     }
@@ -33,6 +42,8 @@ public static class VoiceEndpoints
     {
         app.MapPost(TwimlPath, HandleIncomingCallAsync).AllowAnonymous().DisableAntiforgery();
         app.Map(RelayPath, HandleRelayAsync).AllowAnonymous();
+        app.MapPost(AuthorTwimlPath, HandleAuthorCallAsync).AllowAnonymous().DisableAntiforgery();
+        app.MapPost(AuthorConnectPath, HandleAuthorConnectAsync).AllowAnonymous().DisableAntiforgery();
         return app;
     }
 
@@ -70,6 +81,62 @@ public static class VoiceEndpoints
 
         return Results.Content(twiml, "application/xml");
     }
+
+    /// <summary>
+    /// TwiML for a call Velo placed to a PR author: a short brief about their PR, then "press 1 to connect".
+    /// Only calls Velo itself placed (known CallSid, same From and To) get anything but a goodbye.
+    /// </summary>
+    internal static async Task<IResult> HandleAuthorCallAsync(
+        HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
+    {
+        var o = options.Value;
+        var (form, call) = await ReadAuthorRequestAsync(ctx, o, AuthorTwimlPath, store, loggerFactory);
+        if (form is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (call is null) return Xml(TwiMLBuilder.SayAndHangUp(AuthorUnknownCallMessage));
+
+        return Xml(TwiMLBuilder.BriefAndGatherOneDigit(
+            call.Brief, BuildPublicUrl(o.PublicBaseUrl, "https", AuthorConnectPath, null), AuthorNoKeyMessage));
+    }
+
+    /// <summary>The author's keypress: 1 rings the on-call engineer, anything else ends the call.</summary>
+    internal static async Task<IResult> HandleAuthorConnectAsync(
+        HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
+    {
+        var o = options.Value;
+        var (form, call) = await ReadAuthorRequestAsync(ctx, o, AuthorConnectPath, store, loggerFactory);
+        if (form is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (call is null) return Xml(TwiMLBuilder.SayAndHangUp(AuthorUnknownCallMessage));
+
+        return form["Digits"].ToString() == "1"
+            ? Xml(TwiMLBuilder.SayAndDial(AuthorConnectingMessage, call.LinePhoneNumber, call.OnCallNumber))
+            : Xml(TwiMLBuilder.SayAndHangUp(AuthorNoKeyMessage));
+    }
+
+    /// <returns>The form (null when the signature is bad) and the author call it belongs to (null when unknown).</returns>
+    private static async Task<(IFormCollection? Form, AuthorCall? Call)> ReadAuthorRequestAsync(
+        HttpContext ctx, VoiceOptions o, string path, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
+    {
+        var logger = loggerFactory.CreateLogger("Velo.Voice");
+        if (!ctx.Request.HasFormContentType) return (null, null);
+        var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
+        var formParams = form.Select(f => new KeyValuePair<string, string>(f.Key, f.Value.ToString()));
+
+        var signedUrl = BuildPublicUrl(o.PublicBaseUrl, "https", path, ctx.Request.QueryString.Value);
+        if (!TwilioRequestValidator.IsValid(o.TwilioAuthToken, signedUrl, ctx.Request.Headers["X-Twilio-Signature"], formParams))
+        {
+            logger.LogWarning("VOICE: rejected an author-call request with an invalid Twilio signature");
+            return (null, null);
+        }
+
+        var call = store.FindAuthorCall(form["CallSid"].ToString());
+        var matches = call is not null
+            && VoiceOptions.NormalizePhone(form["From"].ToString()) == VoiceOptions.NormalizePhone(call.LinePhoneNumber)
+            && VoiceOptions.NormalizePhone(form["To"].ToString()) == VoiceOptions.NormalizePhone(call.AuthorPhoneNumber);
+        if (!matches) logger.LogWarning("VOICE: an author-call request didn't match a call Velo placed");
+        return (form, matches ? call : null);
+    }
+
+    private static IResult Xml(string twiml) => Results.Content(twiml, "application/xml");
 
     private static string Greeting(VoiceOptions o, VoiceLine line, bool onCall)
     {
@@ -110,6 +177,8 @@ public static class VoiceEndpoints
             services.GetRequiredService<IVoiceContextLoader>(),
             services.GetRequiredService<IOnCallIncidentStore>(),
             services.GetRequiredService<IIncidentWorkItemCreator>(),
+            services.GetRequiredService<IRollbackStarter>(),
+            services.GetRequiredService<IAuthorCaller>(),
             services.GetRequiredService<ILogger<ConversationRelaySession>>());
 
         await session.RunAsync(ctx.RequestAborted);

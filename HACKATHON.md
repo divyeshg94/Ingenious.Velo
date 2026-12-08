@@ -10,8 +10,8 @@ agent built on Velo's DORA engine:
 
 - **Call in** and ask how the team is doing. Velo answers with live DORA metrics for the project.
 - **Get called** when a deployment fails. Velo says which pull requests changed since the last
-  good deploy, opens an incident work item, and approves a gated rollback stage, but only after
-  a spoken "yes".
+  good deploy, opens an incident work item, and starts the team's rollback pipeline, each only
+  after a spoken "yes".
 - **Bring in the PR author** by placing a call to them with the context already summarised.
 
 ## How it fits into Velo
@@ -46,7 +46,13 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
       "Pin": "<from Key Vault>",                    // required unless AllowAnyCaller is true
       "OnCallNumber": "+1YYYYYYYYYY",               // called when a deploy fails; must be in AllowedCallers
       "AdoWorkItemToken": "<from Key Vault>",       // PAT with Work Items (Read & write) only
-      "IncidentWorkItemType": "Bug"                 // "Issue" for Basic-process projects
+      "IncidentWorkItemType": "Bug",                // "Issue" for Basic-process projects
+      "AdoPipelineToken": "<from Key Vault>",       // PAT with Build (Read & execute) and Code (Read)
+      "RollbackPipelineId": 17,                     // the pipeline Velo starts on a spoken yes to roll back
+      "RollbackPipelineName": "Rollback Prod",      // optional; said out loud in the question
+      "Contacts": [                                 // PR authors Velo may call in, by Azure DevOps sign-in
+        { "AdoUser": "dana@contoso.com", "PhoneNumber": "+1ZZZZZZZZZZ" }
+      ]
       // "AllowAnyCaller": true                      // ONLY for a line pointing at public demo data
     }
   ]
@@ -60,6 +66,8 @@ The caller types it on the keypad (then #) or says it, and Velo loads nothing un
 Three wrong tries end the call. A line with neither `Pin` nor `AllowAnyCaller` is refused outright.
 
 Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/voice/twiml`.
+Calls to PR authors fetch their TwiML from `/api/voice/author-twiml` and `/api/voice/author-connect`
+themselves, so those need no Twilio console setting.
 
 ## Failed-deploy call
 
@@ -78,9 +86,30 @@ Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/v
    word matching, not by the model; a mixed or unclear answer gets the question once more and is
    then treated as a question, with nothing opened. Saying "open an incident" later asks again.
 
-Limits for now: the call-to-incident map is kept in memory, so the API must run as a single
-instance (or move it to a shared store); PR authors aren't stored yet, so the call names PRs by
-number and title.
+## Rollback and calling in the PR author
+
+After the incident question, Velo asks up to two more, each read by the same plain word matching:
+
+1. **Rollback**, when the line has `RollbackPipelineId` and `AdoPipelineToken`: "Should I start the
+   Rollback Prod pipeline in Azure DevOps to roll back?" A clear yes queues one run of that pipeline.
+   What it rolls back is whatever the team's pipeline does, and any approvals or checks on its
+   environments still apply in Azure DevOps. Velo never approves anything itself.
+2. **The PR author**, when a PR's author (looked up live from Azure DevOps with `AdoPipelineToken`)
+   is in the line's `Contacts` and isn't the on-call engineer: "Pull request 112 was written by
+   Dana Lee. Should I call Dana and offer to connect them to you?" A clear yes calls Dana from the
+   line's number. Dana hears a short brief about their PR and can press 1 to be connected to the
+   on-call engineer; any other key or silence ends the call. The author never gets the
+   question-and-answer agent or any other project data.
+
+The engineer can also ask for either at any time ("roll back first", "call the author", "get Dana
+on the phone"); Velo answers with that step's yes-or-no question and runs nothing until the yes.
+A refusal from Azure DevOps or Twilio is reported as "nothing happened". A timeout is reported as
+"couldn't confirm", and Velo won't try that step again on the same call.
+
+Limits for now: the call-to-incident and author-call maps are kept in memory, so the API must run
+as a single instance (or move them to a shared store). A Twilio trial account can only call
+verified numbers, so every on-call and contact number must be verified in the Twilio console until
+the account is upgraded.
 
 ## Milestones
 
@@ -89,7 +118,8 @@ number and title.
 | Dec 6-7 | CFR Elite threshold fix (separate PR to master) |
 | Dec 7-13 | Inbound call answers with live DORA metrics |
 | Dec 7-8 (done early) | Failed deploy triggers an outbound call that names the PRs and opens an incident on a spoken yes |
-| Dec 21-Jan 3 | Interruptions, latency, spoken-yes rollback approval, calling in the PR author |
+| Dec 8-9 (done early) | Spoken-yes rollback (starts the team's rollback pipeline) and calling in the PR author |
+| Dec 21-Jan 3 | Interruptions and latency |
 | Jan 4-10 | Demo ADO org, judge test page, Azure environment from the existing Bicep |
 | Jan 11-17 | Tests, README, architecture diagram |
 | Jan 18-24 | Demo video and submission |

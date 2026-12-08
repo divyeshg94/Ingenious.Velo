@@ -3,7 +3,9 @@ using System.Text;
 namespace Velo.Voice.OnCall;
 
 /// <summary>A pull request that went in since the last good deploy.</summary>
-public sealed record IncidentPullRequest(int PrId, string Title);
+/// <param name="AuthorName">Display name of the PR's creator, when Azure DevOps returned it.</param>
+/// <param name="AuthorId">The creator's Azure DevOps unique name (usually their sign-in email); matched against a line's contacts.</param>
+public sealed record IncidentPullRequest(int PrId, string Title, string? AuthorName = null, string? AuthorId = null);
 
 /// <summary>
 /// A failed deployment Velo is calling the on-call engineer about. Built by the host from its own
@@ -22,8 +24,11 @@ public sealed record FailedDeployment(
     /// <summary>How many PRs are named out loud; the rest are counted.</summary>
     internal const int MaxSpokenPullRequests = 3;
 
-    /// <summary>The opening Velo speaks once the engineer is through any PIN check.</summary>
-    public string SpokenBrief()
+    /// <summary>The opening Velo speaks once the engineer is through any PIN check, followed by the incident question.</summary>
+    public string SpokenBrief() => SpokenSummary() + IncidentQuestion;
+
+    /// <summary>What failed and which PRs went in, ending with a space so a question can follow.</summary>
+    public string SpokenSummary()
     {
         var sb = new StringBuilder();
         sb.Append($"The {Clean(PipelineName)} deployment, run {Clean(RunNumber)}, failed");
@@ -41,21 +46,25 @@ public sealed record FailedDeployment(
             sb.Append(PullRequests.Count == 1
                 ? "One pull request went in since the last good deploy: "
                 : $"{PullRequests.Count} pull requests went in since the last good deploy. ");
-            var named = PullRequests.Take(MaxSpokenPullRequests).Select(p => $"number {p.PrId}, {Clean(p.Title)}");
+            var named = PullRequests.Take(MaxSpokenPullRequests).Select(SpokenPr);
             sb.Append(string.Join("; ", named));
             if (PullRequests.Count > MaxSpokenPullRequests)
                 sb.Append($"; and {PullRequests.Count - MaxSpokenPullRequests} more");
             sb.Append(". ");
         }
 
-        sb.Append(IncidentQuestion);
         return sb.ToString();
     }
 
+    private static string SpokenPr(IncidentPullRequest p) =>
+        string.IsNullOrWhiteSpace(p.AuthorName)
+            ? $"number {p.PrId}, {Clean(p.Title)}"
+            : $"number {p.PrId}, {Clean(p.Title)}, by {Clean(p.AuthorName)}";
+
     internal const string IncidentQuestion = "Should I open an incident work item for this? Please say yes or no.";
 
-    /// <summary>The block added to the model's context for the rest of the call.</summary>
-    public string ContextBlock(int? workItemId, bool outcomeUnknown = false)
+    /// <summary>The facts added to the model's context for the rest of the call.</summary>
+    public string ContextBlock()
     {
         var sb = new StringBuilder();
         sb.AppendLine("## Failed deployment (the reason for this call)");
@@ -65,14 +74,18 @@ public sealed record FailedDeployment(
             ? "Last good deploy: none on record."
             : $"Last good deploy: {LastGoodDeployAt:u}.");
         if (PullRequests.Count == 0) sb.AppendLine("Pull requests merged since then: none on record.");
-        foreach (var pr in PullRequests) sb.AppendLine($"- PR {pr.PrId}: {Clean(pr.Title)}");
-        sb.AppendLine(workItemId is not null
-            ? $"Incident work item: opened as work item {workItemId}."
-            : outcomeUnknown
-                ? "Incident work item: an attempt to open one could not be confirmed; the caller must check Azure DevOps."
-                : "Incident work item: not opened.");
+        foreach (var pr in PullRequests)
+            sb.AppendLine(string.IsNullOrWhiteSpace(pr.AuthorName)
+                ? $"- PR {pr.PrId}: {Clean(pr.Title)}"
+                : $"- PR {pr.PrId}: {Clean(pr.Title)} (by {Clean(pr.AuthorName)})");
         return sb.ToString();
     }
+
+    /// <summary>What Velo says to a PR author it calls in. Names only their own PR.</summary>
+    public string AuthorBrief(IncidentPullRequest pr) =>
+        $"Hi {Clean(pr.AuthorName)}, this is Velo On-Call. The {Clean(PipelineName)} deployment, run {Clean(RunNumber)}, failed. " +
+        $"Your pull request number {pr.PrId}, {Clean(pr.Title)}, went in since the last good deploy, " +
+        "and the on-call engineer asked me to bring you in. Press 1 to be connected to them now, or just hang up.";
 
     /// <summary>Title for the work item Velo opens on a spoken yes.</summary>
     public string WorkItemTitle() => Truncate($"Failed deployment: {Clean(PipelineName)} run {Clean(RunNumber)}", 250);
@@ -89,7 +102,10 @@ public sealed record FailedDeployment(
         if (PullRequests.Count > 0)
         {
             sb.AppendLine("Pull requests merged since then:");
-            foreach (var pr in PullRequests) sb.AppendLine($"- PR {pr.PrId}: {Clean(pr.Title)}");
+            foreach (var pr in PullRequests)
+                sb.AppendLine(string.IsNullOrWhiteSpace(pr.AuthorName)
+                    ? $"- PR {pr.PrId}: {Clean(pr.Title)}"
+                    : $"- PR {pr.PrId}: {Clean(pr.Title)} (by {Clean(pr.AuthorName)})");
         }
         sb.AppendLine("Opened by Velo On-Call after the on-call engineer said yes on the phone.");
         return sb.ToString();

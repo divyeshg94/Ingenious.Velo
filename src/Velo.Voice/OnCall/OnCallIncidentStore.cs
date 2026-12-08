@@ -16,7 +16,15 @@ public interface IOnCallIncidentStore
 
     /// <summary>Releases a claim when the call couldn't be placed, so the next failure can try again.</summary>
     void ReleaseLine(string linePhoneNumber);
+
+    /// <summary>Remembers a call Velo placed to bring a PR author in.</summary>
+    void AddAuthorCall(string callSid, AuthorCall call);
+
+    AuthorCall? FindAuthorCall(string? callSid);
 }
+
+/// <summary>A call to a PR author: what Velo tells them and who pressing 1 connects them to.</summary>
+public sealed record AuthorCall(string LinePhoneNumber, string AuthorPhoneNumber, string OnCallNumber, string Brief);
 
 /// <summary>
 /// In-process store. Fine for a single API instance; a scaled-out deployment needs a shared store
@@ -28,6 +36,7 @@ public sealed class InMemoryOnCallIncidentStore(TimeProvider time) : IOnCallInci
 
     private readonly ConcurrentDictionary<string, (FailedDeployment Deployment, DateTimeOffset At)> _byCall = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastCallByLine = new();
+    private readonly ConcurrentDictionary<string, (AuthorCall Call, DateTimeOffset At)> _authorCalls = new();
     private readonly object _claimLock = new();
 
     public InMemoryOnCallIncidentStore() : this(TimeProvider.System) { }
@@ -58,6 +67,20 @@ public sealed class InMemoryOnCallIncidentStore(TimeProvider time) : IOnCallInci
         }
     }
 
+    public void AddAuthorCall(string callSid, AuthorCall call)
+    {
+        Prune();
+        _authorCalls[callSid] = (call, time.GetUtcNow());
+    }
+
+    public AuthorCall? FindAuthorCall(string? callSid)
+    {
+        if (string.IsNullOrEmpty(callSid)) return null;
+        return _authorCalls.TryGetValue(callSid, out var entry) && time.GetUtcNow() - entry.At < Retention
+            ? entry.Call
+            : null;
+    }
+
     public void ReleaseLine(string linePhoneNumber) =>
         _lastCallByLine.TryRemove(VoiceOptions.NormalizePhone(linePhoneNumber), out _);
 
@@ -66,5 +89,7 @@ public sealed class InMemoryOnCallIncidentStore(TimeProvider time) : IOnCallInci
         var cutoff = time.GetUtcNow() - Retention;
         foreach (var (sid, entry) in _byCall)
             if (entry.At < cutoff) _byCall.TryRemove(sid, out _);
+        foreach (var (sid, entry) in _authorCalls)
+            if (entry.At < cutoff) _authorCalls.TryRemove(sid, out _);
     }
 }
