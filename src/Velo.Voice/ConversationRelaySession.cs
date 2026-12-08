@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Extensions.Logging;
+using Velo.Voice.OnCall;
 
 namespace Velo.Voice;
 
@@ -16,6 +17,8 @@ public sealed class ConversationRelaySession(
     VoiceOptions options,
     IVoiceReplyGenerator replies,
     IVoiceContextLoader contextLoader,
+    IOnCallIncidentStore incidents,
+    IIncidentWorkItemCreator workItems,
     ILogger<ConversationRelaySession> logger)
 {
     internal const string NotConfiguredMessage = "Sorry, this number isn't set up for Velo yet. Goodbye.";
@@ -27,6 +30,18 @@ public sealed class ConversationRelaySession(
     internal const string PinRetryMessage = "That PIN didn't match. Please try again, then press pound.";
     internal const string PinPromptMessage = "Please enter your PIN on the keypad, then press pound.";
     internal const string PinFailedMessage = "That PIN didn't match. Goodbye.";
+    internal const string PinAcceptedShort = "Thanks, you're in.";
+    internal const string IncidentReaskMessage = "Sorry, I didn't catch that. " + FailedDeployment.IncidentQuestion;
+    internal const string IncidentDeclinedMessage = "Okay, I won't open one. What else would you like to know?";
+    internal const string IncidentNoTokenMessage =
+        "I can't open work items from this line yet, so nothing was opened. You'll need to open it in Azure DevOps.";
+    internal const string IncidentFailedMessage =
+        "Sorry, Azure DevOps didn't accept the work item, so nothing was opened. Please open it in Azure DevOps.";
+    internal const string IncidentUncertainMessage =
+        "Sorry, I couldn't confirm whether Azure DevOps opened the work item. Please check Azure DevOps before you open one yourself.";
+    internal const string IncidentStillUncertainMessage =
+        "I couldn't confirm the earlier attempt, so I won't try again on this call. Please check Azure DevOps first.";
+    private static readonly TimeSpan WorkItemTimeout = TimeSpan.FromSeconds(15);
     private const int MaxPinDigits = 16;
     private const int MaxHistoryTurns = 20;
 
@@ -45,6 +60,14 @@ public sealed class ConversationRelaySession(
     private bool _awaitingPin;
     private int _pinAttempts;
     private readonly StringBuilder _pinDigits = new();
+
+    // On-call calls only: the failed deploy this call is about, and the spoken-yes gate for the incident.
+    private FailedDeployment? _incident;
+    private int? _workItemId;
+    private bool _awaitingIncidentAnswer;
+    private bool _incidentReasked;
+    private bool _incidentOutcomeUnknown;
+    private string _basePreloaded = string.Empty;
 
     /// <summary>Conversation so far (exposed for tests and for the post-call summary).</summary>
     public IReadOnlyList<VoiceTurn> History => _history;
@@ -131,6 +154,7 @@ public sealed class ConversationRelaySession(
 
                 _history.Add(new VoiceTurn(VoiceSpeaker.Caller, said));
                 TrimHistory();
+                if (_incident is not null && await HandleIncidentTurnAsync(said, ct)) return true;
                 StartReply(_call, ct);
                 return true;
 
@@ -164,6 +188,7 @@ public sealed class ConversationRelaySession(
 
         _line = resolution.Line!;
         _callSid = setup.CallSid;
+        _incident = FindIncident(setup, _line);
         logger.LogInformation("VOICE: call {CallSid} connected ({Direction})",
             VoiceLog.Safe(setup.CallSid), VoiceLog.Safe(setup.Direction));
 
@@ -175,7 +200,127 @@ public sealed class ConversationRelaySession(
         }
 
         // Loaded while the welcome greeting plays, so the first answer needs no database round trip.
-        return await LoadProjectAsync(ct);
+        if (!await LoadProjectAsync(ct)) return false;
+        if (_incident is not null) await AskAboutIncidentAsync(_incident.SpokenBrief(), ct);
+        return true;
+    }
+
+    /// <summary>An outbound call Velo placed about a failed deploy, if this is one. Never trusted from the call itself.</summary>
+    private FailedDeployment? FindIncident(SetupMessage setup, VoiceLine line)
+    {
+        if (setup.Direction?.StartsWith("outbound", StringComparison.OrdinalIgnoreCase) != true) return null;
+        var incident = incidents.Find(setup.CallSid);
+        if (incident is null) return null;
+
+        // The incident must belong to the project this line speaks for.
+        return string.Equals(incident.OrgId, line.OrgId, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(incident.ProjectId, line.ProjectId, StringComparison.OrdinalIgnoreCase)
+            ? incident
+            : null;
+    }
+
+    /// <returns>true when the turn was handled here and needs no model reply.</returns>
+    private async Task<bool> HandleIncidentTurnAsync(string said, CancellationToken ct)
+    {
+        if (_awaitingIncidentAnswer)
+        {
+            switch (SpokenConfirmation.Classify(said))
+            {
+                case ConfirmationAnswer.Yes:
+                    _awaitingIncidentAnswer = false;
+                    await OpenIncidentAsync(ct);
+                    return true;
+                case ConfirmationAnswer.No:
+                    _awaitingIncidentAnswer = false;
+                    logger.LogInformation("VOICE ONCALL: call {CallSid} declined the incident", VoiceLog.Safe(_callSid));
+                    await SayAsync(IncidentDeclinedMessage, ct);
+                    return true;
+                default:
+                    if (!_incidentReasked)
+                    {
+                        _incidentReasked = true;
+                        await SayAsync(IncidentReaskMessage, ct);
+                        return true;
+                    }
+                    // Still unclear: treat it as a question. Nothing is opened without a later, explicit yes.
+                    _awaitingIncidentAnswer = false;
+                    return false;
+            }
+        }
+
+        if (!SpokenConfirmation.AsksToOpenIncident(said)) return false;
+
+        if (_workItemId is not null)
+        {
+            await SayAsync($"I already opened it as work item {_workItemId}.", ct);
+            return true;
+        }
+
+        if (_incidentOutcomeUnknown)
+        {
+            await SayAsync(IncidentStillUncertainMessage, ct);
+            return true;
+        }
+
+        // Even a direct request gets the question back, so a write always follows a clear yes to a clear question.
+        await AskAboutIncidentAsync(FailedDeployment.IncidentQuestion, ct);
+        return true;
+    }
+
+    private async Task AskAboutIncidentAsync(string question, CancellationToken ct)
+    {
+        _awaitingIncidentAnswer = true;
+        _incidentReasked = false;
+        await SayAsync(question, ct);
+    }
+
+    private async Task OpenIncidentAsync(CancellationToken ct)
+    {
+        var line = _line!;
+        if (string.IsNullOrWhiteSpace(line.AdoWorkItemToken))
+        {
+            await SayAsync(IncidentNoTokenMessage, ct);
+            return;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(WorkItemTimeout);
+            _workItemId = await workItems.CreateAsync(line, _incident!, timeout.Token);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogError(ex, "VOICE ONCALL: could not open the incident work item for call {CallSid}", VoiceLog.Safe(_callSid));
+            // Only a definite refusal from Azure DevOps means nothing was created. A timeout or an
+            // unreadable response may have created it, so say the result is unknown and never retry it.
+            if (ex is HttpRequestException { StatusCode: not null })
+            {
+                await SayAsync(IncidentFailedMessage, ct);
+            }
+            else
+            {
+                _incidentOutcomeUnknown = true;
+                _call = _call! with { PreloadedContext = BuildContext(_basePreloaded) };
+                await SayAsync(IncidentUncertainMessage, ct);
+            }
+            return;
+        }
+
+        logger.LogInformation("VOICE ONCALL: call {CallSid} opened work item {WorkItemId} after a spoken yes",
+            VoiceLog.Safe(_callSid), _workItemId);
+        _call = _call! with { PreloadedContext = BuildContext(_basePreloaded) };
+        await SayAsync($"Done. I opened work item {_workItemId} for this failure. What else would you like to know?", ct);
+    }
+
+    private string BuildContext(string preloaded) =>
+        _incident is null ? preloaded : preloaded + "\n\n" + _incident.ContextBlock(_workItemId, _incidentOutcomeUnknown);
+
+    /// <summary>Speaks a fixed line and records it, so the model knows what the caller heard.</summary>
+    private async Task SayAsync(string text, CancellationToken ct)
+    {
+        await SendAsync(RelayOutbound.Text(text, last: true), ct);
+        AddVeloTurn(text);
     }
 
     private async Task<bool> CheckPinAsync(string entered, CancellationToken ct)
@@ -185,7 +330,10 @@ public sealed class ConversationRelaySession(
             _awaitingPin = false;
             logger.LogInformation("VOICE: call {CallSid} passed the PIN check", VoiceLog.Safe(_callSid));
             if (!await LoadProjectAsync(ct)) return false;
-            await SendAsync(RelayOutbound.Text(PinAcceptedMessage, last: true), ct);
+            if (_incident is not null)
+                await AskAboutIncidentAsync($"{PinAcceptedShort} {_incident.SpokenBrief()}", ct);
+            else
+                await SendAsync(RelayOutbound.Text(PinAcceptedMessage, last: true), ct);
             return true;
         }
 
@@ -217,7 +365,8 @@ public sealed class ConversationRelaySession(
             return false;
         }
 
-        _call = new VoiceCallContext(_callSid ?? string.Empty, line.OrgId, line.ProjectId, preloaded);
+        _basePreloaded = preloaded;
+        _call = new VoiceCallContext(_callSid ?? string.Empty, line.OrgId, line.ProjectId, BuildContext(preloaded));
         return true;
     }
 

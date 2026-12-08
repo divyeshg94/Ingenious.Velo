@@ -5,6 +5,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Velo.Voice.OnCall;
 
 namespace Velo.Voice;
 
@@ -18,6 +19,10 @@ public static class VoiceEndpoints
     {
         services.Configure<VoiceOptions>(configuration.GetSection(VoiceOptions.SectionName));
         services.AddSingleton<IVoiceReplyGenerator, FoundryVoiceReplyGenerator>();
+        services.AddSingleton<IOnCallIncidentStore>(_ => new InMemoryOnCallIncidentStore(TimeProvider.System));
+        services.AddHttpClient<ITwilioCallPlacer, TwilioRestCallPlacer>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        services.AddHttpClient<IIncidentWorkItemCreator, AdoIncidentWorkItemCreator>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        services.AddSingleton<IFailedDeployCaller, FailedDeployCaller>();
         return services;
     }
 
@@ -33,7 +38,7 @@ public static class VoiceEndpoints
 
     /// <summary>Twilio's voice webhook: validate the signature, then hand the call to ConversationRelay.</summary>
     internal static async Task<IResult> HandleIncomingCallAsync(
-        HttpContext ctx, IOptions<VoiceOptions> options, ILoggerFactory loggerFactory)
+        HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore incidents, ILoggerFactory loggerFactory)
     {
         var o = options.Value;
         var logger = loggerFactory.CreateLogger("Velo.Voice");
@@ -56,7 +61,7 @@ public static class VoiceEndpoints
         {
             LineStatus.Allowed => TwiMLBuilder.ConnectConversationRelay(
                 BuildPublicUrl(o.PublicBaseUrl, "wss", RelayPath, null),
-                resolution.Line!.RequiresPin ? o.PinGreeting : o.WelcomeGreeting,
+                Greeting(o, resolution.Line!, incidents.Find(form["CallSid"].ToString()) is not null),
                 o.TtsVoice,
                 keypadInput: resolution.Line!.RequiresPin),
             LineStatus.CallerNotAllowed => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotAuthorizedMessage),
@@ -64,6 +69,14 @@ public static class VoiceEndpoints
         };
 
         return Results.Content(twiml, "application/xml");
+    }
+
+    private static string Greeting(VoiceOptions o, VoiceLine line, bool onCall)
+    {
+        if (!onCall) return line.RequiresPin ? o.PinGreeting : o.WelcomeGreeting;
+        return line.RequiresPin
+            ? $"{o.OnCallGreeting} {ConversationRelaySession.PinPromptMessage}"
+            : o.OnCallGreeting;
     }
 
     /// <summary>ConversationRelay WebSocket: validate the upgrade request, then run the call.</summary>
@@ -95,6 +108,8 @@ public static class VoiceEndpoints
             o,
             services.GetRequiredService<IVoiceReplyGenerator>(),
             services.GetRequiredService<IVoiceContextLoader>(),
+            services.GetRequiredService<IOnCallIncidentStore>(),
+            services.GetRequiredService<IIncidentWorkItemCreator>(),
             services.GetRequiredService<ILogger<ConversationRelaySession>>());
 
         await session.RunAsync(ctx.RequestAborted);

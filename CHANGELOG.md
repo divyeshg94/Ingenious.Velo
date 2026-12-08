@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added — Velo On-Call failed-deploy call (Twilio Voice AI Hackathon, off by default)
+- When a deployment run fails, Velo can phone the project's on-call number, say which pull requests went in since the last good deploy, and open an incident work item in Azure DevOps only after a clear spoken yes. Needs `Voice:Enabled`, a line with `OnCallNumber`, `Pin` and `AdoWorkItemToken`, and `Voice:TwilioAccountSid`. See `HACKATHON.md`.
+
 ### Fixed — Change Failure Rate Elite band
 - Change Failure Rate is now rated **Elite at 5% or less** (was 15% or less), matching the thresholds published in the DORA Metrics Customer Guide. Teams with a failure rate above 5% and up to 30% now rate **High**. High, Medium and Low cutoffs are unchanged.
 

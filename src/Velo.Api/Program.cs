@@ -85,6 +85,7 @@ try
     // Velo On-Call (Twilio ConversationRelay). Endpoints are mapped only when Voice:Enabled is true.
     builder.Services.AddVeloVoice(builder.Configuration);
     builder.Services.AddSingleton<IVoiceContextLoader, VoiceContextLoader>();
+builder.Services.AddSingleton<Velo.Api.Services.FailedDeployOnCallTrigger>();
     builder.Services.AddScoped<IConnectionService, ConnectionService>();
     builder.Services.AddScoped<IMetricsRepository, MetricsRepository>();
     builder.Services.AddScoped<IProjectService, ProjectService>();

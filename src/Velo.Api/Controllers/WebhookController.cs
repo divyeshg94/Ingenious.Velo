@@ -381,6 +381,28 @@ public class WebhookController(
             }
         });
 
+        // Velo On-Call: ring the on-call engineer about a failed deployment. Fire-and-forget so
+        // ADO's webhook isn't held open while Twilio is called; off unless Voice:Enabled is true.
+        if (FailedDeployOnCallTrigger.IsFailedDeployment(run) && Velo.Voice.VoiceEndpoints.IsVoiceEnabled(config))
+        {
+            var failedRun = run;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    var trigger = scope.ServiceProvider.GetService<FailedDeployOnCallTrigger>();
+                    if (trigger is not null) await trigger.TriggerAsync(failedRun, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "WEBHOOK: on-call call for a failed deploy could not be started -- Org={Org}, Project={Project}",
+                        Velo.Api.Logging.LogSanitizer.SanitiseForLog(failedRun.OrgId),
+                        Velo.Api.Logging.LogSanitizer.SanitiseForLog(failedRun.ProjectId));
+                }
+            });
+        }
+
         // Recompute DORA metrics (non-fatal if this fails)
         try
         {
