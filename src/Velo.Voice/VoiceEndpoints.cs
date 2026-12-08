@@ -89,6 +89,7 @@ public static class VoiceEndpoints
     internal static async Task<IResult> HandleAuthorCallAsync(
         HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
     {
+        if (!ctx.Request.HasFormContentType) return Results.BadRequest();
         var o = options.Value;
         var (form, call) = await ReadAuthorRequestAsync(ctx, o, AuthorTwimlPath, store, loggerFactory);
         if (form is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -102,6 +103,7 @@ public static class VoiceEndpoints
     internal static async Task<IResult> HandleAuthorConnectAsync(
         HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
     {
+        if (!ctx.Request.HasFormContentType) return Results.BadRequest();
         var o = options.Value;
         var (form, call) = await ReadAuthorRequestAsync(ctx, o, AuthorConnectPath, store, loggerFactory);
         if (form is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -112,12 +114,12 @@ public static class VoiceEndpoints
             : Xml(TwiMLBuilder.SayAndHangUp(AuthorNoKeyMessage));
     }
 
+    /// <summary>Callers check the content type first, as <see cref="HandleIncomingCallAsync"/> does.</summary>
     /// <returns>The form (null when the signature is bad) and the author call it belongs to (null when unknown).</returns>
     private static async Task<(IFormCollection? Form, AuthorCall? Call)> ReadAuthorRequestAsync(
         HttpContext ctx, VoiceOptions o, string path, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
     {
         var logger = loggerFactory.CreateLogger("Velo.Voice");
-        if (!ctx.Request.HasFormContentType) return (null, null);
         var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted);
         var formParams = form.Select(f => new KeyValuePair<string, string>(f.Key, f.Value.ToString()));
 

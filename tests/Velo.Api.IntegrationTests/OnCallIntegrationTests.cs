@@ -267,6 +267,9 @@ public class OnCallRollbackIntegrationTests(OnCallRollbackApiFactory factory) : 
         (await PostAsync(VoiceEndpoints.AuthorConnectPath, AuthorForm(digits: "1"), signed: false)).Should().StartWith("403");
         (await PostAsync(VoiceEndpoints.AuthorTwimlPath, AuthorForm(), signed: false)).Should().StartWith("403");
 
+        var notAForm = await factory.CreateClient().PostAsync(VoiceEndpoints.AuthorConnectPath, new StringContent("{}", Encoding.UTF8, "application/json"));
+        ((int)notAForm.StatusCode).Should().Be(400);
+
         var unknown = await PostAsync(VoiceEndpoints.AuthorConnectPath, AuthorForm("CA-not-ours", "1"));
         unknown.Should().Contain("this call has expired").And.NotContain("<Dial");
     }
