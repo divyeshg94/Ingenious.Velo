@@ -600,6 +600,36 @@ public class MetricsRepository(VeloDbContext dbContext, ILogger<MetricsRepositor
                 cancellationToken);
     }
 
+    public async Task<IEnumerable<PullRequestEventDto>> GetCompletedPrEventsAsync(
+        string orgId, string projectId, DateTimeOffset closedAfter, DateTimeOffset closedBefore, int take, CancellationToken cancellationToken)
+    {
+        var events = await dbContext.PullRequestEvents
+            .AsNoTracking()
+            .Where(p => p.OrgId == orgId && p.ProjectId == projectId
+                        && p.Status == "completed"
+                        && p.ClosedAt != null && p.ClosedAt > closedAfter && p.ClosedAt <= closedBefore)
+            .OrderByDescending(p => p.ClosedAt)
+            .Select(p => new { p.Id, p.OrgId, p.ProjectId, p.PrId, p.Title, p.Status, p.CreatedAt, p.ClosedAt })
+            .Take(Math.Max(take, 0) * 4)
+            .ToListAsync(cancellationToken);
+
+        return events
+            .DistinctBy(p => p.PrId)
+            .Take(take)
+            .Select(p => new PullRequestEventDto
+            {
+                Id        = p.Id,
+                OrgId     = p.OrgId,
+                ProjectId = p.ProjectId,
+                PrId      = p.PrId,
+                Title     = p.Title,
+                Status    = p.Status,
+                CreatedAt = p.CreatedAt,
+                ClosedAt  = p.ClosedAt,
+            })
+            .ToList();
+    }
+
     public async Task<IEnumerable<PullRequestEventDto>> GetPrEventsAsync(
         string orgId, string projectId, DateTimeOffset from, CancellationToken cancellationToken)
     {

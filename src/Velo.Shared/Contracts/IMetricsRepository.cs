@@ -50,6 +50,13 @@ public interface IMetricsRepository
     Task<bool> PrEventExistsAsync(string orgId, string projectId, int prId, string status, CancellationToken cancellationToken);
     Task<IEnumerable<PullRequestEventDto>> GetPrEventsAsync(string orgId, string projectId, DateTimeOffset from, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Completed pull requests whose completion time (ClosedAt) falls in (closedAfter, closedBefore],
+    /// newest first, at most <paramref name="take"/> distinct PRs. Filters on completion time, not
+    /// creation time, so a long-running PR merged just before a deployment is not missed.
+    /// </summary>
+    Task<IEnumerable<PullRequestEventDto>> GetCompletedPrEventsAsync(string orgId, string projectId, DateTimeOffset closedAfter, DateTimeOffset closedBefore, int take, CancellationToken cancellationToken);
+
     // Organization
     Task<OrgContextDto?> GetOrgContextAsync(string orgId, CancellationToken cancellationToken);
     Task SaveOrgContextAsync(OrgContextDto org, CancellationToken cancellationToken);

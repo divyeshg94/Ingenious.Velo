@@ -55,7 +55,7 @@ public sealed record FailedDeployment(
     internal const string IncidentQuestion = "Should I open an incident work item for this? Please say yes or no.";
 
     /// <summary>The block added to the model's context for the rest of the call.</summary>
-    public string ContextBlock(int? workItemId)
+    public string ContextBlock(int? workItemId, bool outcomeUnknown = false)
     {
         var sb = new StringBuilder();
         sb.AppendLine("## Failed deployment (the reason for this call)");
@@ -66,9 +66,11 @@ public sealed record FailedDeployment(
             : $"Last good deploy: {LastGoodDeployAt:u}.");
         if (PullRequests.Count == 0) sb.AppendLine("Pull requests merged since then: none on record.");
         foreach (var pr in PullRequests) sb.AppendLine($"- PR {pr.PrId}: {Clean(pr.Title)}");
-        sb.AppendLine(workItemId is null
-            ? "Incident work item: not opened."
-            : $"Incident work item: opened as work item {workItemId}.");
+        sb.AppendLine(workItemId is not null
+            ? $"Incident work item: opened as work item {workItemId}."
+            : outcomeUnknown
+                ? "Incident work item: an attempt to open one could not be confirmed; the caller must check Azure DevOps."
+                : "Incident work item: not opened.");
         return sb.ToString();
     }
 

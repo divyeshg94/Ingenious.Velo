@@ -22,6 +22,9 @@ public class SpokenConfirmationTests
     [InlineData("Sure.")]
     [InlineData("do it")]
     [InlineData("Okay")]
+    [InlineData("Okay, please do.")]
+    [InlineData("Yeah, open it, thanks")]
+    [InlineData("Sounds good")]
     public void Yes(string said) => SpokenConfirmation.Classify(said).Should().Be(ConfirmationAnswer.Yes);
 
     [Theory]
@@ -31,6 +34,9 @@ public class SpokenConfirmationTests
     [InlineData("Don’t do that")]
     [InlineData("not yet")]
     [InlineData("hold on")]
+    [InlineData("Don’t open it")]
+    [InlineData("I wouldn't do it")]
+    [InlineData("Never mind")]
     public void No(string said) => SpokenConfirmation.Classify(said).Should().Be(ConfirmationAnswer.No);
 
     [Theory]
@@ -41,6 +47,15 @@ public class SpokenConfirmationTests
     [InlineData("who merged the last PR?")]
     [InlineData("yesterday")]
     [InlineData("nobody")]
+    [InlineData("Please explain what failed")]
+    [InlineData("Are you sure?")]
+    [InlineData("are you sure")]
+    [InlineData("Should I do it")]
+    [InlineData("Do you know who merged it")]
+    [InlineData("Yes but first tell me what changed")]
+    [InlineData("I'm not sure")]
+    [InlineData("I don't know")]
+    [InlineData("okay what failed")]
     public void Unclear(string said) => SpokenConfirmation.Classify(said).Should().Be(ConfirmationAnswer.Unclear);
 
     [Theory]
@@ -188,6 +203,18 @@ public class FailedDeployCallerTests
         _placer.SetupSequence(p => p.PlaceCallAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("400"))
             .ReturnsAsync("CA2");
+        var caller = Caller();
+
+        (await caller.CallAsync(Failure, CancellationToken.None)).Should().Be(OnCallOutcome.CallFailed);
+        (await caller.CallAsync(Failure, CancellationToken.None)).Should().Be(OnCallOutcome.CallPlaced);
+    }
+
+    [Fact]
+    public async Task TwilioTimeout_FreesTheLineAndReportsCallFailed()
+    {
+        _placer.SetupSequence(p => p.PlaceCallAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TaskCanceledException("HttpClient.Timeout elapsed"))
+            .ReturnsAsync("CA3");
         var caller = Caller();
 
         (await caller.CallAsync(Failure, CancellationToken.None)).Should().Be(OnCallOutcome.CallFailed);
@@ -349,20 +376,19 @@ public class FailedDeployOnCallTriggerTests
         var lastGood = Run("succeeded", FailedStart.AddHours(-20));          // finishes at -19h50m
         var olderGood = Run("succeeded", FailedStart.AddDays(-3));
         var otherPipelineGood = Run("succeeded", FailedStart.AddHours(-2), pipelineId: 6);
+        var nonDeployGood = Run("succeeded", FailedStart.AddHours(-4), deploy: false); // same pipeline, no deploy stage
         var failedBefore = Run("failed", FailedStart.AddHours(-5));
 
         var repo = new Mock<IMetricsRepository>();
         repo.Setup(r => r.GetRunsInPeriodAsync("org", "proj", It.IsAny<DateTimeOffset>(), FailedStart, null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync([failedBefore, lastGood, olderGood, otherPipelineGood]);
-        repo.Setup(r => r.GetPrEventsAsync("org", "proj", It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([failedBefore, nonDeployGood, lastGood, olderGood, otherPipelineGood]);
+        repo.Setup(r => r.GetCompletedPrEventsAsync("org", "proj", lastGood.FinishTime!.Value, FailedStart,
+                FailedDeployOnCallTrigger.MaxPullRequests, It.IsAny<CancellationToken>()))
             .ReturnsAsync(
             [
-                Pr(10, "completed", FailedStart.AddHours(-1), "Newest"),
-                Pr(10, "active", null, "Newest"),                              // earlier event for the same PR
                 Pr(11, "completed", FailedStart.AddHours(-3), "Older"),
-                Pr(12, "completed", FailedStart.AddDays(-2), "Before last good"),
-                Pr(13, "abandoned", FailedStart.AddHours(-1), "Abandoned"),
-                Pr(14, "completed", FailedStart.AddHours(1), "After the failure"),
+                Pr(10, "completed", FailedStart.AddHours(-1), "Newest"),
+                Pr(10, "completed", FailedStart.AddHours(-2), "Newest"),       // a second event for the same PR
             ]);
 
         var d = await FailedDeployOnCallTrigger.BuildAsync(repo.Object, failed, CancellationToken.None);
@@ -372,6 +398,7 @@ public class FailedDeployOnCallTriggerTests
         d.PipelineName.Should().Be("Deploy to Prod");
         d.TriggeredBy.Should().Be("Dana");
         d.FailedAt.Should().Be(failed.FinishTime);
+        repo.Verify(r => r.GetPrEventsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -385,6 +412,7 @@ public class FailedDeployOnCallTriggerTests
 
         d.LastGoodDeployAt.Should().BeNull();
         d.PullRequests.Should().BeEmpty();
-        repo.Verify(r => r.GetPrEventsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Never);
+        repo.Verify(r => r.GetCompletedPrEventsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTimeOffset>(),
+            It.IsAny<DateTimeOffset>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

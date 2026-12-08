@@ -16,7 +16,6 @@ public sealed class FailedDeployOnCallTrigger(IServiceScopeFactory scopeFactory,
     internal static readonly TimeSpan LastGoodLookback = TimeSpan.FromDays(30);
 
     /// <summary>How far before the last good deploy a merged PR may have been opened.</summary>
-    internal static readonly TimeSpan PrOpenedLookback = TimeSpan.FromDays(60);
 
     /// <summary>Upper bound on PRs carried into the call and the work item.</summary>
     internal const int MaxPullRequests = 20;
@@ -51,6 +50,7 @@ public sealed class FailedDeployOnCallTrigger(IServiceScopeFactory scopeFactory,
         var lastGood = runs
             .Where(r => r.AdoPipelineId == failed.AdoPipelineId
                         && r.Id != failed.Id
+                        && r.IsDeployment
                         && string.Equals(r.Result, "succeeded", StringComparison.OrdinalIgnoreCase)
                         && r.FinishTime is not null
                         && r.FinishTime <= failed.StartTime)
@@ -60,10 +60,9 @@ public sealed class FailedDeployOnCallTrigger(IServiceScopeFactory scopeFactory,
         var prs = new List<IncidentPullRequest>();
         if (lastGood?.FinishTime is { } since)
         {
-            var events = await repo.GetPrEventsAsync(failed.OrgId, failed.ProjectId, since - PrOpenedLookback, ct);
+            var events = await repo.GetCompletedPrEventsAsync(
+                failed.OrgId, failed.ProjectId, since, failed.StartTime, MaxPullRequests, ct);
             prs = events
-                .Where(p => string.Equals(p.Status, "completed", StringComparison.OrdinalIgnoreCase)
-                            && p.ClosedAt is { } closed && closed > since && closed <= failed.StartTime)
                 .OrderByDescending(p => p.ClosedAt)
                 .DistinctBy(p => p.PrId)
                 .Take(MaxPullRequests)

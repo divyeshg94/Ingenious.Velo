@@ -50,7 +50,7 @@ public sealed class FailedDeployCaller(
                 VoiceLog.Safe(callSid), VoiceLog.Safe(deployment.RunNumber), VoiceLog.Safe(deployment.PipelineName));
             return OnCallOutcome.CallPlaced;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             store.ReleaseLine(line.PhoneNumber);
             logger.LogError(ex, "VOICE ONCALL: could not place the on-call call for {Pipeline}", VoiceLog.Safe(deployment.PipelineName));

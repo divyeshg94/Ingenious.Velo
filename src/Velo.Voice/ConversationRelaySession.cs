@@ -37,6 +37,10 @@ public sealed class ConversationRelaySession(
         "I can't open work items from this line yet, so nothing was opened. You'll need to open it in Azure DevOps.";
     internal const string IncidentFailedMessage =
         "Sorry, Azure DevOps didn't accept the work item, so nothing was opened. Please open it in Azure DevOps.";
+    internal const string IncidentUncertainMessage =
+        "Sorry, I couldn't confirm whether Azure DevOps opened the work item. Please check Azure DevOps before you open one yourself.";
+    internal const string IncidentStillUncertainMessage =
+        "I couldn't confirm the earlier attempt, so I won't try again on this call. Please check Azure DevOps first.";
     private static readonly TimeSpan WorkItemTimeout = TimeSpan.FromSeconds(15);
     private const int MaxPinDigits = 16;
     private const int MaxHistoryTurns = 20;
@@ -62,6 +66,7 @@ public sealed class ConversationRelaySession(
     private int? _workItemId;
     private bool _awaitingIncidentAnswer;
     private bool _incidentReasked;
+    private bool _incidentOutcomeUnknown;
     private string _basePreloaded = string.Empty;
 
     /// <summary>Conversation so far (exposed for tests and for the post-call summary).</summary>
@@ -251,6 +256,12 @@ public sealed class ConversationRelaySession(
             return true;
         }
 
+        if (_incidentOutcomeUnknown)
+        {
+            await SayAsync(IncidentStillUncertainMessage, ct);
+            return true;
+        }
+
         // Even a direct request gets the question back, so a write always follows a clear yes to a clear question.
         await AskAboutIncidentAsync(FailedDeployment.IncidentQuestion, ct);
         return true;
@@ -281,7 +292,18 @@ public sealed class ConversationRelaySession(
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogError(ex, "VOICE ONCALL: could not open the incident work item for call {CallSid}", VoiceLog.Safe(_callSid));
-            await SayAsync(IncidentFailedMessage, ct);
+            // Only a definite refusal from Azure DevOps means nothing was created. A timeout or an
+            // unreadable response may have created it, so say the result is unknown and never retry it.
+            if (ex is HttpRequestException { StatusCode: not null })
+            {
+                await SayAsync(IncidentFailedMessage, ct);
+            }
+            else
+            {
+                _incidentOutcomeUnknown = true;
+                _call = _call! with { PreloadedContext = BuildContext(_basePreloaded) };
+                await SayAsync(IncidentUncertainMessage, ct);
+            }
             return;
         }
 
@@ -292,7 +314,7 @@ public sealed class ConversationRelaySession(
     }
 
     private string BuildContext(string preloaded) =>
-        _incident is null ? preloaded : preloaded + "\n\n" + _incident.ContextBlock(_workItemId);
+        _incident is null ? preloaded : preloaded + "\n\n" + _incident.ContextBlock(_workItemId, _incidentOutcomeUnknown);
 
     /// <summary>Speaks a fixed line and records it, so the model knows what the caller heard.</summary>
     private async Task SayAsync(string text, CancellationToken ct)

@@ -203,7 +203,7 @@ public class ConversationRelaySessionTests
     public async Task OnCall_CreatorFails_SaysNothingWasOpened()
     {
         _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new HttpRequestException("401"));
+            .ThrowsAsync(new HttpRequestException("401", null, System.Net.HttpStatusCode.Unauthorized));
         var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
 
         _transport.Push(Prompt("yes"));
@@ -212,6 +212,24 @@ public class ConversationRelaySessionTests
         await run;
 
         _transport.Sent.Should().NotContain(m => m.Contains("Done. I opened"));
+    }
+
+    [Fact]
+    public async Task OnCall_CreatorTimesOut_SaysTheResultIsUnknown_AndNeverRetries()
+    {
+        _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TaskCanceledException("timed out"));
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("yes"));
+        await _transport.WaitForSentAsync(m => m.Contains("couldn't confirm whether Azure DevOps opened"));
+        _transport.Push(Prompt("Can you open an incident?"));
+        await _transport.WaitForSentAsync(m => m.Contains("won't try again on this call"));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().NotContain(m => m.Contains("nothing was opened"));
+        _workItems.Verify(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

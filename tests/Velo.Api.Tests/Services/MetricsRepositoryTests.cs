@@ -286,6 +286,31 @@ public class MetricsRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task GetCompletedPrEventsAsync_FiltersOnCompletionTime_NotCreationTime()
+    {
+        var now = DateTimeOffset.UtcNow;
+        PullRequestEventDto Pr(int id, string status, DateTimeOffset created, DateTimeOffset? closed) => new()
+        {
+            Id = Guid.NewGuid(), OrgId = "org1", ProjectId = "proj1", PrId = id, Title = $"PR {id}", Status = status,
+            SourceBranch = "f", TargetBranch = "main", CreatedAt = created, ClosedAt = closed, IngestedAt = now,
+        };
+
+        await _sut.SavePrEventAsync(Pr(1, "completed", now.AddDays(-120), now.AddHours(-2)), CancellationToken.None); // long-lived PR
+        await _sut.SavePrEventAsync(Pr(2, "completed", now.AddDays(-1), now.AddHours(-1)), CancellationToken.None);
+        await _sut.SavePrEventAsync(Pr(3, "completed", now.AddDays(-5), now.AddDays(-3)), CancellationToken.None);   // before window
+        await _sut.SavePrEventAsync(Pr(4, "abandoned", now.AddDays(-1), now.AddHours(-1)), CancellationToken.None);
+        await _sut.SavePrEventAsync(Pr(5, "completed", now.AddDays(-1), now.AddHours(1)), CancellationToken.None);    // after window
+
+        var events = (await _sut.GetCompletedPrEventsAsync("org1", "proj1", now.AddDays(-1), now, 20,
+            CancellationToken.None)).ToList();
+
+        events.Select(e => e.PrId).Should().Equal(2, 1);
+
+        var capped = await _sut.GetCompletedPrEventsAsync("org1", "proj1", now.AddDays(-1), now, 1, CancellationToken.None);
+        capped.Select(e => e.PrId).Should().Equal(2);
+    }
+
+    [Fact]
     public async Task GetPrEventsAsync_ReturnsEmpty_WhenNoEvents()
     {
         var events = await _sut.GetPrEventsAsync("org1", "proj1",
