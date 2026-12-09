@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added — Velo On-Call judge page, demo line cap and demo organization kit (Twilio Voice AI Hackathon, off by default)
+- `GET /voice/try` serves a page telling hackathon judges which number to call and what to ask. It's only served when `Voice:JudgePage:PhoneNumber` belongs to a line with `AllowAnyCaller`, so a number guarding real project data is never published. Only https links are shown.
+- A line with `AllowAnyCaller` now takes at most `Voice:PublicLineMaxCallsPerDay` inbound calls per UTC day (50 by default, 0 turns the cap off); later callers hear a short message and the call ends. Lines with a PIN or an allowed-callers list aren't counted.
+- `demo/ado/` holds a demo Azure DevOps project (a stand-in shop with **Deploy Prod** and **Rollback Prod** pipelines) and a setup script that creates it.
+
 ### Added — Velo On-Call rollback and PR-author call (Twilio Voice AI Hackathon, off by default)
 - On a failed-deploy call, Velo can now start the team's rollback pipeline and call in the author of a pull request that went in since the last good deploy, each only after a clear spoken yes. The author hears a short brief and can press 1 to be connected to the on-call engineer. Needs a line's `AdoPipelineToken` (Build: Read & execute, Code: Read), `RollbackPipelineId` and `Contacts`. Approvals on the rollback pipeline's environments still apply. See `HACKATHON.md`.
 

@@ -1,0 +1,20 @@
+# "Rollback Prod" for the Velo On-Call demo org. Velo On-Call starts this pipeline after a spoken
+# yes (set Voice:Lines[n]:RollbackPipelineId to its id). It never runs on its own.
+# A real team's version would redeploy the last good build or swap deployment slots back.
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: RollbackProduction
+    displayName: Roll back Production
+    jobs:
+      - job: Rollback
+        steps:
+          - checkout: none
+          - script: |
+              echo "Redeploying the last good build of velo-demo-shop to production..."
+              echo "Rollback complete."
+            displayName: Redeploy last good build

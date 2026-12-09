@@ -39,6 +39,12 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
   "MaxPinAttempts": 3,                             // wrong PINs before Velo hangs up
   "TwilioAccountSid": "AC...",                     // needed only to place on-call calls
   "OnCallCooldownMinutes": 15,                     // at most one on-call call per line in this window
+  "PublicLineMaxCallsPerDay": 50,                  // inbound calls per UTC day on an AllowAnyCaller line; 0 = no cap
+  "JudgePage": {                                   // the page at /voice/try
+    "PhoneNumber": "+1XXXXXXXXXX",                 // must be a line with AllowAnyCaller, or the page is a 404
+    "RepoUrl": "https://github.com/divyeshg94/Ingenious.Velo",
+    "VideoUrl": "https://..."                       // only https links are shown
+  },
   "Lines": [
     {
       "PhoneNumber": "+1XXXXXXXXXX", "OrgId": "<org id>", "ProjectId": "<project id>",
@@ -111,6 +117,23 @@ as a single instance (or move them to a shared store). A Twilio trial account ca
 verified numbers, so every on-call and contact number must be verified in the Twilio console until
 the account is upgraded.
 
+## The judges' line and test page
+
+Judges try Velo On-Call by calling a public demo line: a line with `AllowAnyCaller` that points at the
+demo organization in `demo/ado/` and nothing else. `demo/ado/README.md` explains how to set that
+organization up and how to break its deploy on purpose for the video.
+
+`/voice/try` is the page judges get: the demo number, things to ask, and how the failed-deploy call
+works on a real team's line. It's a 404 unless `Voice:JudgePage:PhoneNumber` belongs to an
+`AllowAnyCaller` line, so it can never publish a number that guards real data.
+
+Because anyone can call that line, it takes at most `PublicLineMaxCallsPerDay` calls per UTC day
+(on top of `MaxPromptsPerCall` per call). Like the other call state, the count is kept in memory and
+resets when the API restarts. Calls Velo places itself aren't counted.
+
+The demo line answers questions only. The failed-deploy call goes to the line's `OnCallNumber`, so
+judges see it in the demo video rather than on their own phones.
+
 ## Milestones
 
 | Dates | Milestone |
@@ -120,7 +143,8 @@ the account is upgraded.
 | Dec 7-8 (done early) | Failed deploy triggers an outbound call that names the PRs and opens an incident on a spoken yes |
 | Dec 8-9 (done early) | Spoken-yes rollback (starts the team's rollback pipeline) and calling in the PR author |
 | Dec 21-Jan 3 | Interruptions and latency |
-| Jan 4-10 | Demo ADO org, judge test page, Azure environment from the existing Bicep |
+| Dec 9-10 (done early) | Demo ADO org kit, judge test page, daily cap on the public line |
+| Jan 4-10 | Azure environment for the demo |
 | Jan 11-17 | Tests, README, architecture diagram |
 | Jan 18-24 | Demo video and submission |
 

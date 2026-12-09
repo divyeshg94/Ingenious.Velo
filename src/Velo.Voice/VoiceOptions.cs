@@ -59,6 +59,15 @@ public sealed class VoiceOptions
     public int MaxPromptsPerCall { get; set; } = 40;
 
     /// <summary>
+    /// Calls a public line (<see cref="VoiceLine.AllowAnyCaller"/>) takes per UTC day before it starts
+    /// turning callers away. 0 turns the cap off. Lines with a PIN or an allowed-callers list aren't counted.
+    /// </summary>
+    public int PublicLineMaxCallsPerDay { get; set; } = 50;
+
+    /// <summary>The public page at /voice/try that tells hackathon judges how to try Velo On-Call.</summary>
+    public JudgePageOptions JudgePage { get; set; } = new();
+
+    /// <summary>
     /// Picks the line for a call and checks the other party may use it.
     /// Inbound calls are matched on the number dialled (To); calls Velo places are matched on the
     /// number they come from (From). Only that side is considered, so a configured caller number
@@ -207,3 +216,19 @@ public sealed class VoiceContact
 public enum LineStatus { NotConfigured, PinNotConfigured, CallerNotAllowed, Allowed }
 
 public sealed record LineResolution(LineStatus Status, VoiceLine? Line);
+
+/// <summary>
+/// The judge test page. It's served only when <see cref="PhoneNumber"/> belongs to a line with
+/// <see cref="VoiceLine.AllowAnyCaller"/>, so a number guarding real project data is never published.
+/// </summary>
+public sealed class JudgePageOptions
+{
+    /// <summary>The public demo line's number (E.164). Empty means no page.</summary>
+    public string PhoneNumber { get; set; } = string.Empty;
+
+    /// <summary>Link to the source code. Only https links are shown.</summary>
+    public string? RepoUrl { get; set; }
+
+    /// <summary>Link to the demo video. Only https links are shown.</summary>
+    public string? VideoUrl { get; set; }
+}
