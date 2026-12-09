@@ -61,6 +61,10 @@ public class JudgePageIntegrationTests(PublicLineApiFactory factory) : IClassFix
         (await SendAsync(client, "CA-2", "+15551110002", PublicLineApiFactory.DemoNumber, "inbound"))
             .Should().Contain("ConversationRelay");
 
+        // Twilio sending CA-2's webhook again doesn't use up the last slot.
+        (await SendAsync(client, "CA-2", "+15551110002", PublicLineApiFactory.DemoNumber, "inbound"))
+            .Should().Contain("ConversationRelay");
+
         var third = await SendAsync(client, "CA-3", "+15551110003", PublicLineApiFactory.DemoNumber, "inbound");
         third.Should().Contain("taken all the calls it can today").And.Contain("<Hangup />").And.NotContain("ConversationRelay");
 

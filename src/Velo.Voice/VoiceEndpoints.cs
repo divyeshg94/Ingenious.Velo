@@ -78,7 +78,7 @@ public static class VoiceEndpoints
         // A public demo line answers anyone, so it also has a daily cap. Calls Velo places itself aren't counted.
         var inbound = !form["Direction"].ToString().StartsWith("outbound", StringComparison.OrdinalIgnoreCase);
         if (resolution.Status == LineStatus.Allowed && inbound &&
-            !publicLines.TryStartCall(resolution.Line!, o.PublicLineMaxCallsPerDay))
+            !publicLines.TryStartCall(resolution.Line!, form["CallSid"].ToString(), o.PublicLineMaxCallsPerDay))
         {
             logger.LogWarning("VOICE: the public demo line reached its daily call cap; turning the caller away");
             return Results.Content(TwiMLBuilder.SayAndHangUp(PublicLineBusyMessage), "application/xml");

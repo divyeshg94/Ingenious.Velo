@@ -14,13 +14,26 @@ public class PublicLineCallLimiterTests
         var time = new ManualTime(new DateTimeOffset(2026, 12, 9, 23, 0, 0, TimeSpan.Zero));
         var limiter = new InMemoryPublicLineCallLimiter(time);
 
-        limiter.TryStartCall(PublicLine, 2).Should().BeTrue();
-        limiter.TryStartCall(new VoiceLine { PhoneNumber = "+15550100002", AllowAnyCaller = true }, 2)
+        limiter.TryStartCall(PublicLine, "CA1", 2).Should().BeTrue();
+        limiter.TryStartCall(new VoiceLine { PhoneNumber = "+15550100002", AllowAnyCaller = true }, "CA2", 2)
             .Should().BeTrue("the same number written differently is the same line");
-        limiter.TryStartCall(PublicLine, 2).Should().BeFalse();
+        limiter.TryStartCall(PublicLine, "CA3", 2).Should().BeFalse();
 
         time.Now = time.Now.AddHours(2);
-        limiter.TryStartCall(PublicLine, 2).Should().BeTrue();
+        limiter.TryStartCall(PublicLine, "CA4", 2).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ARetriedWebhookForACallAlreadyLetIn_IsLetInAgainWithoutCounting()
+    {
+        var limiter = new InMemoryPublicLineCallLimiter(TimeProvider.System);
+
+        limiter.TryStartCall(PublicLine, "CA1", 2).Should().BeTrue();
+        limiter.TryStartCall(PublicLine, "CA2", 2).Should().BeTrue();
+        limiter.TryStartCall(PublicLine, "CA1", 2).Should().BeTrue("Twilio sent CA1's webhook again");
+        limiter.TryStartCall(PublicLine, "CA2", 2).Should().BeTrue();
+        limiter.TryStartCall(PublicLine, "CA3", 2).Should().BeFalse();
+        limiter.TryStartCall(PublicLine, "CA3", 2).Should().BeFalse("a call turned away stays turned away");
     }
 
     [Fact]
@@ -29,14 +42,14 @@ public class PublicLineCallLimiterTests
         var limiter = new InMemoryPublicLineCallLimiter(TimeProvider.System);
         var pinLine = new VoiceLine { PhoneNumber = "+15550100001", Pin = "2468" };
 
-        for (var i = 0; i < 5; i++) limiter.TryStartCall(pinLine, 1).Should().BeTrue();
+        for (var i = 0; i < 5; i++) limiter.TryStartCall(pinLine, $"CA{i}", 1).Should().BeTrue();
     }
 
     [Fact]
     public void ZeroTurnsTheCapOff()
     {
         var limiter = new InMemoryPublicLineCallLimiter(TimeProvider.System);
-        for (var i = 0; i < 5; i++) limiter.TryStartCall(PublicLine, 0).Should().BeTrue();
+        for (var i = 0; i < 5; i++) limiter.TryStartCall(PublicLine, $"CA{i}", 0).Should().BeTrue();
     }
 
     private sealed class ManualTime(DateTimeOffset now) : TimeProvider

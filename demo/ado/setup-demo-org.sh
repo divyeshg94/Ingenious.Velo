@@ -12,6 +12,7 @@
 #   ADO_SETUP_PAT a PAT for this script only, with Project and Team (Read, write and manage),
 #                 Code (Read and write) and Build (Read and execute). Revoke it afterwards.
 set -euo pipefail
+shopt -s inherit_errexit  # so a failed request inside $(...) stops the script too
 
 : "${ADO_ORG:?Set ADO_ORG}"
 : "${ADO_PROJECT:?Set ADO_PROJECT}"
@@ -76,12 +77,13 @@ pipeline_id() { # pipeline_id NAME YAML_PATH
   id=$(jq -r --arg n "$1" '.value[] | select(.name==$n) | .id' <<<"$existing" | head -n1)
   if [ -z "$id" ]; then
     id=$(ado POST "${base}/${project_enc}/_apis/pipelines?api-version=7.1" "$(jq -n --arg n "$1" --arg p "$2" --arg r "$repo_id" \
-      '{name:$n, folder:"\\", configuration:{type:"yaml", path:$p, repository:{id:$r, type:"azureReposGit"}}}')" | jq -r '.id')
+      '{name:$n, folder:"\\", configuration:{type:"yaml", path:$p, repository:{id:$r, type:"azureReposGit"}}}')" | jq -r '.id // empty')
   fi
+  [[ "$id" =~ ^[0-9]+$ ]] || { echo "Couldn't create or find the '$1' pipeline" >&2; return 1; }
   echo "$id"
 }
-deploy_id=$(pipeline_id "Deploy Prod" "/pipelines/deploy-prod.yml")
-rollback_id=$(pipeline_id "Rollback Prod" "/pipelines/rollback-prod.yml")
+deploy_id=$(pipeline_id "Deploy Prod" "/pipelines/deploy-prod.yml") || exit 1
+rollback_id=$(pipeline_id "Rollback Prod" "/pipelines/rollback-prod.yml") || exit 1
 echo "   Deploy Prod: ${deploy_id}"
 echo "   Rollback Prod: ${rollback_id}"
 
