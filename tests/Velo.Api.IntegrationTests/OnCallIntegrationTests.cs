@@ -75,7 +75,7 @@ public class OnCallApiFactory : VoiceApiFactory
     public sealed class FixedAuthorLookup : IPullRequestAuthorLookup
     {
         public Dictionary<int, PullRequestAuthor> Authors { get; } = new();
-        public Task<IReadOnlyDictionary<int, PullRequestAuthor>> FindAuthorsAsync(
+        public Task<IReadOnlyDictionary<int, PullRequestAuthor>> FindContributorsAsync(
             VoiceLine line, IReadOnlyList<int> prIds, CancellationToken ct) =>
             Task.FromResult<IReadOnlyDictionary<int, PullRequestAuthor>>(
                 Authors.Where(a => prIds.Contains(a.Key)).ToDictionary(a => a.Key, a => a.Value));
@@ -277,7 +277,7 @@ public class OnCallRollbackIntegrationTests(OnCallRollbackApiFactory factory) : 
     [Fact]
     public async Task AuthorConnect_FromAnotherNumber_DoesNotDial()
     {
-        factory.Services.GetRequiredService<IOnCallIncidentStore>().AddAuthorCall("CA950",
+        factory.Services.GetRequiredService<IOnCallIncidentStore>().AddContributorCall("CA950",
             new AuthorCall(VoiceApiFactory.OurNumber, OnCallRollbackApiFactory.Author, VoiceApiFactory.OnCallEngineer, "Hi"));
         var form = AuthorForm("CA950", "1");
         form["To"] = "+15551234567";

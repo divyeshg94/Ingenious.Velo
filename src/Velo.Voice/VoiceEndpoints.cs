@@ -42,8 +42,8 @@ public static class VoiceEndpoints
     {
         app.MapPost(TwimlPath, HandleIncomingCallAsync).AllowAnonymous().DisableAntiforgery();
         app.Map(RelayPath, HandleRelayAsync).AllowAnonymous();
-        app.MapPost(AuthorTwimlPath, HandleAuthorCallAsync).AllowAnonymous().DisableAntiforgery();
-        app.MapPost(AuthorConnectPath, HandleAuthorConnectAsync).AllowAnonymous().DisableAntiforgery();
+        app.MapPost(AuthorTwimlPath, HandleContributorCallAsync).AllowAnonymous().DisableAntiforgery();
+        app.MapPost(AuthorConnectPath, HandleContributorConnectAsync).AllowAnonymous().DisableAntiforgery();
         return app;
     }
 
@@ -86,12 +86,12 @@ public static class VoiceEndpoints
     /// TwiML for a call Velo placed to a PR author: a short brief about their PR, then "press 1 to connect".
     /// Only calls Velo itself placed (known CallSid, same From and To) get anything but a goodbye.
     /// </summary>
-    internal static async Task<IResult> HandleAuthorCallAsync(
+    internal static async Task<IResult> HandleContributorCallAsync(
         HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
     {
         if (!ctx.Request.HasFormContentType) return Results.BadRequest();
         var o = options.Value;
-        var (form, call) = await ReadAuthorRequestAsync(ctx, o, AuthorTwimlPath, store, loggerFactory);
+        var (form, call) = await ReadContributorRequestAsync(ctx, o, AuthorTwimlPath, store, loggerFactory);
         if (form is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (call is null) return Xml(TwiMLBuilder.SayAndHangUp(AuthorUnknownCallMessage));
 
@@ -100,12 +100,12 @@ public static class VoiceEndpoints
     }
 
     /// <summary>The author's keypress: 1 rings the on-call engineer, anything else ends the call.</summary>
-    internal static async Task<IResult> HandleAuthorConnectAsync(
+    internal static async Task<IResult> HandleContributorConnectAsync(
         HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
     {
         if (!ctx.Request.HasFormContentType) return Results.BadRequest();
         var o = options.Value;
-        var (form, call) = await ReadAuthorRequestAsync(ctx, o, AuthorConnectPath, store, loggerFactory);
+        var (form, call) = await ReadContributorRequestAsync(ctx, o, AuthorConnectPath, store, loggerFactory);
         if (form is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (call is null) return Xml(TwiMLBuilder.SayAndHangUp(AuthorUnknownCallMessage));
 
@@ -116,7 +116,7 @@ public static class VoiceEndpoints
 
     /// <summary>Callers check the content type first, as <see cref="HandleIncomingCallAsync"/> does.</summary>
     /// <returns>The form (null when the signature is bad) and the author call it belongs to (null when unknown).</returns>
-    private static async Task<(IFormCollection? Form, AuthorCall? Call)> ReadAuthorRequestAsync(
+    private static async Task<(IFormCollection? Form, AuthorCall? Call)> ReadContributorRequestAsync(
         HttpContext ctx, VoiceOptions o, string path, IOnCallIncidentStore store, ILoggerFactory loggerFactory)
     {
         var logger = loggerFactory.CreateLogger("Velo.Voice");
@@ -130,7 +130,7 @@ public static class VoiceEndpoints
             return (null, null);
         }
 
-        var call = store.FindAuthorCall(form["CallSid"].ToString());
+        var call = store.FindContributorCall(form["CallSid"].ToString());
         var matches = call is not null
             && VoiceOptions.NormalizePhone(form["From"].ToString()) == VoiceOptions.NormalizePhone(call.LinePhoneNumber)
             && VoiceOptions.NormalizePhone(form["To"].ToString()) == VoiceOptions.NormalizePhone(call.AuthorPhoneNumber);

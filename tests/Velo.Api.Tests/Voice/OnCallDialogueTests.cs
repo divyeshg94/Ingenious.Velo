@@ -192,14 +192,14 @@ public class OnCallDialogueTests
     public void AuthorWhoIsTheOnCallEngineer_IsNotOffered()
     {
         _line.Contacts = [new VoiceContact { AdoUser = "dana@contoso.com", PhoneNumber = Engineer }];
-        OnCallDialogue.PickAuthor(Failure, _line).Should().BeNull();
+        OnCallDialogue.PickContributor(Failure, _line).Should().BeNull();
     }
 
     [Fact]
     public void PicksTheFirstPrWhoseAuthorIsAContact()
     {
         _line.Contacts = [new VoiceContact { AdoUser = "sam@contoso.com", PhoneNumber = DanaPhone }];
-        OnCallDialogue.PickAuthor(Failure, _line)!.PrId.Should().Be(109);
+        OnCallDialogue.PickContributor(Failure, _line)!.PrId.Should().Be(109);
     }
 
     [Fact]
@@ -373,7 +373,7 @@ public class AdoPipelineClientTests
         var handler = new CapturingHandler(
             (HttpStatusCode.OK, """{"pullRequestId":112,"createdBy":{"displayName":"Dana Lee","uniqueName":"dana@contoso.com"}}"""),
             (HttpStatusCode.NotFound, "{}"));
-        var found = await new AdoPullRequestAuthorLookup(new HttpClient(handler)).FindAuthorsAsync(Line(), [112, 404], default);
+        var found = await new AdoPullRequestAuthorLookup(new HttpClient(handler)).FindContributorsAsync(Line(), [112, 404], default);
 
         found.Should().ContainSingle().Which.Value.Should().Be(new PullRequestAuthor("Dana Lee", "dana@contoso.com"));
         handler.Requests[0].Method.Should().Be(HttpMethod.Get);
@@ -386,7 +386,7 @@ public class AdoPipelineClientTests
         var handler = new CapturingHandler((HttpStatusCode.OK, "{}"));
         var line = Line();
         line.AdoPipelineToken = null;
-        (await new AdoPullRequestAuthorLookup(new HttpClient(handler)).FindAuthorsAsync(line, [1], default)).Should().BeEmpty();
+        (await new AdoPullRequestAuthorLookup(new HttpClient(handler)).FindContributorsAsync(line, [1], default)).Should().BeEmpty();
         handler.Requests.Should().BeEmpty();
     }
 }
@@ -416,7 +416,7 @@ public class AuthorCallerTests
 
         (await Caller().CallAsync(_line, Failure, Pr, default)).Should().Be("CA60");
 
-        var call = _store.FindAuthorCall("CA60")!;
+        var call = _store.FindContributorCall("CA60")!;
         call.AuthorPhoneNumber.Should().Be("+15557770000");
         call.OnCallNumber.Should().Be("+15559990000");
         call.Brief.Should().StartWith("Hi Dana Lee").And.Contain("number 112").And.Contain("Press 1");
@@ -463,7 +463,7 @@ public class FailedDeployCallerAuthorTests
     public async Task AddsAuthorsToTheIncident()
     {
         _placer.Setup(p => p.PlaceCallAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync("CA1");
-        _authors.Setup(a => a.FindAuthorsAsync(It.IsAny<VoiceLine>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<CancellationToken>()))
+        _authors.Setup(a => a.FindContributorsAsync(It.IsAny<VoiceLine>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<int, PullRequestAuthor> { [112] = new("Dana Lee", "dana@contoso.com") });
 
         await Caller().CallAsync(Failure, default);
@@ -477,7 +477,7 @@ public class FailedDeployCallerAuthorTests
     public async Task AuthorLookupFailure_StillPlacesTheCall()
     {
         _placer.Setup(p => p.PlaceCallAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync("CA2");
-        _authors.Setup(a => a.FindAuthorsAsync(It.IsAny<VoiceLine>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<CancellationToken>()))
+        _authors.Setup(a => a.FindContributorsAsync(It.IsAny<VoiceLine>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException("down"));
 
         (await Caller().CallAsync(Failure, default)).Should().Be(OnCallOutcome.CallPlaced);

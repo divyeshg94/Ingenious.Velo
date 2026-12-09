@@ -47,7 +47,7 @@ public sealed class FailedDeployCaller(
             return OnCallOutcome.CoolingDown;
         }
 
-        deployment = await WithAuthorsAsync(line, deployment, ct);
+        deployment = await WithContributorsAsync(line, deployment, ct);
 
         try
         {
@@ -67,7 +67,7 @@ public sealed class FailedDeployCaller(
     }
 
     /// <summary>Adds who wrote each PR, so the call can name them. Best effort: the call goes out without them on any failure.</summary>
-    private async Task<FailedDeployment> WithAuthorsAsync(VoiceLine line, FailedDeployment deployment, CancellationToken ct)
+    private async Task<FailedDeployment> WithContributorsAsync(VoiceLine line, FailedDeployment deployment, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(line.AdoPipelineToken) || deployment.PullRequests.Count == 0) return deployment;
         try
@@ -75,7 +75,7 @@ public sealed class FailedDeployCaller(
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(AuthorLookupBudget);
             var ids = deployment.PullRequests.Take(MaxAuthorLookups).Select(p => p.PrId).ToList();
-            var found = await authors.FindAuthorsAsync(line, ids, budget.Token);
+            var found = await authors.FindContributorsAsync(line, ids, budget.Token);
             return deployment with
             {
                 PullRequests = deployment.PullRequests

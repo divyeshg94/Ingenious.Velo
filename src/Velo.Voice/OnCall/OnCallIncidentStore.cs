@@ -18,9 +18,9 @@ public interface IOnCallIncidentStore
     void ReleaseLine(string linePhoneNumber);
 
     /// <summary>Remembers a call Velo placed to bring a PR author in.</summary>
-    void AddAuthorCall(string callSid, AuthorCall call);
+    void AddContributorCall(string callSid, AuthorCall call);
 
-    AuthorCall? FindAuthorCall(string? callSid);
+    AuthorCall? FindContributorCall(string? callSid);
 }
 
 /// <summary>A call to a PR author: what Velo tells them and who pressing 1 connects them to.</summary>
@@ -67,13 +67,13 @@ public sealed class InMemoryOnCallIncidentStore(TimeProvider time) : IOnCallInci
         }
     }
 
-    public void AddAuthorCall(string callSid, AuthorCall call)
+    public void AddContributorCall(string callSid, AuthorCall call)
     {
         Prune();
         _authorCalls[callSid] = (call, time.GetUtcNow());
     }
 
-    public AuthorCall? FindAuthorCall(string? callSid)
+    public AuthorCall? FindContributorCall(string? callSid)
     {
         if (string.IsNullOrEmpty(callSid)) return null;
         return _authorCalls.TryGetValue(callSid, out var entry) && time.GetUtcNow() - entry.At < Retention

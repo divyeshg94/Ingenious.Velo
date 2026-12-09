@@ -30,7 +30,7 @@ public sealed class AuthorCaller(
 
         var url = VoiceEndpoints.BuildPublicUrl(options.Value.PublicBaseUrl, "https", VoiceEndpoints.AuthorTwimlPath, null);
         var callSid = await placer.PlaceCallAsync(line.PhoneNumber, number, url, ct);
-        store.AddAuthorCall(callSid, new AuthorCall(line.PhoneNumber, number, line.OnCallNumber, deployment.AuthorBrief(pr)));
+        store.AddContributorCall(callSid, new AuthorCall(line.PhoneNumber, number, line.OnCallNumber, deployment.ContributorBrief(pr)));
         logger.LogInformation("VOICE ONCALL: placed author call {CallSid} about PR {PrId}", VoiceLog.Safe(callSid), pr.PrId);
         return callSid;
     }

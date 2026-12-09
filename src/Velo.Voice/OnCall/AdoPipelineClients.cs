@@ -11,7 +11,7 @@ public sealed record PullRequestAuthor(string? DisplayName, string? UniqueName);
 public interface IPullRequestAuthorLookup
 {
     /// <returns>Authors by PR id. PRs that couldn't be read are left out.</returns>
-    Task<IReadOnlyDictionary<int, PullRequestAuthor>> FindAuthorsAsync(VoiceLine line, IReadOnlyList<int> prIds, CancellationToken ct);
+    Task<IReadOnlyDictionary<int, PullRequestAuthor>> FindContributorsAsync(VoiceLine line, IReadOnlyList<int> prIds, CancellationToken ct);
 }
 
 /// <summary>A pipeline run Velo started.</summary>
@@ -38,7 +38,7 @@ internal static class AdoRest
 /// <summary>Reads PR authors with the line's pipeline token (Code: Read). Read-only.</summary>
 public sealed class AdoPullRequestAuthorLookup(HttpClient http) : IPullRequestAuthorLookup
 {
-    public async Task<IReadOnlyDictionary<int, PullRequestAuthor>> FindAuthorsAsync(
+    public async Task<IReadOnlyDictionary<int, PullRequestAuthor>> FindContributorsAsync(
         VoiceLine line, IReadOnlyList<int> prIds, CancellationToken ct)
     {
         var found = new Dictionary<int, PullRequestAuthor>();

@@ -82,7 +82,7 @@ public sealed record FailedDeployment(
     }
 
     /// <summary>What Velo says to a PR author it calls in. Names only their own PR.</summary>
-    public string AuthorBrief(IncidentPullRequest pr) =>
+    public string ContributorBrief(IncidentPullRequest pr) =>
         $"Hi {Clean(pr.AuthorName)}, this is Velo On-Call. The {Clean(PipelineName)} deployment, run {Clean(RunNumber)}, failed. " +
         $"Your pull request number {pr.PrId}, {Clean(pr.Title)}, went in since the last good deploy, " +
         "and the on-call engineer asked me to bring you in. Press 1 to be connected to them now, or just hang up.";

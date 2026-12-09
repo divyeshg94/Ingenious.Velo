@@ -79,7 +79,7 @@ public sealed partial class OnCallDialogue
         _authors = authors;
         _logger = logger;
         _callSid = callSid;
-        _author = PickAuthor(incident, line);
+        _author = PickContributor(incident, line);
 
         _queue.Add(OnCallStep.OpenIncident);
         if (line.CanRollBack) _queue.Add(OnCallStep.Rollback);
@@ -90,7 +90,7 @@ public sealed partial class OnCallDialogue
     public OnCallStep? Awaiting => _awaiting;
 
     /// <summary>The newest PR whose author is one of the line's contacts (and isn't the on-call engineer).</summary>
-    internal static IncidentPullRequest? PickAuthor(FailedDeployment incident, VoiceLine line)
+    internal static IncidentPullRequest? PickContributor(FailedDeployment incident, VoiceLine line)
     {
         var onCall = string.IsNullOrWhiteSpace(line.OnCallNumber) ? null : VoiceOptions.NormalizePhone(line.OnCallNumber);
         return incident.PullRequests.FirstOrDefault(pr =>
@@ -305,7 +305,7 @@ public sealed partial class OnCallDialogue
         if (CallSomeonePattern().Match(lower) is { Success: true } call)
         {
             var who = call.Groups["who"].Value;
-            if (AuthorWords().IsMatch(who)) return OnCallStep.CallAuthor;
+            if (ContributorWords().IsMatch(who)) return OnCallStep.CallAuthor;
             if (_author is not null && Regex.IsMatch(who, $@"\b{Regex.Escape(FirstName(_author.AuthorName).ToLowerInvariant())}\b"))
                 return OnCallStep.CallAuthor;
         }
@@ -329,5 +329,5 @@ public sealed partial class OnCallDialogue
     private static partial Regex CallSomeonePattern();
 
     [GeneratedRegex(@"\b(author|authors|owner|whoever (wrote|merged))\b")]
-    private static partial Regex AuthorWords();
+    private static partial Regex ContributorWords();
 }
