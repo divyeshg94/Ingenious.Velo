@@ -28,6 +28,28 @@ public static class TwiMLBuilder
         return Document(new XElement("Connect", relay));
     }
 
+    /// <summary>Reads a PR author their brief and waits for one keypress, posted to <paramref name="actionUrl"/>.</summary>
+    public static string BriefAndGatherOneDigit(string brief, string actionUrl, string noAnswerMessage) =>
+        Document(
+            new XElement("Gather",
+                new XAttribute("input", "dtmf"),
+                new XAttribute("numDigits", "1"),
+                new XAttribute("timeout", "10"),
+                new XAttribute("action", actionUrl),
+                new XAttribute("method", "POST"),
+                new XElement("Say", brief)),
+            new XElement("Say", noAnswerMessage),
+            new XElement("Hangup"));
+
+    /// <summary>Says a line, then rings <paramref name="to"/> with the line's own number as caller ID.</summary>
+    public static string SayAndDial(string message, string callerId, string to) =>
+        Document(
+            new XElement("Say", message),
+            new XElement("Dial",
+                new XAttribute("callerId", callerId),
+                new XAttribute("timeout", "30"),
+                new XElement("Number", to)));
+
     public static string SayAndHangUp(string message) =>
         Document(new XElement("Say", message), new XElement("Hangup"));
 

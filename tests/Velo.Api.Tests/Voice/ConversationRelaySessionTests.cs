@@ -22,6 +22,8 @@ public class ConversationRelaySessionTests
     private readonly Mock<IVoiceContextLoader> _loader = new();
     private readonly InMemoryOnCallIncidentStore _incidents = new();
     private readonly Mock<IIncidentWorkItemCreator> _workItems = new();
+    private readonly Mock<IRollbackStarter> _rollback = new();
+    private readonly Mock<IAuthorCaller> _authors = new();
 
     private readonly VoiceOptions _options = new()
     {
@@ -45,7 +47,8 @@ public class ConversationRelaySessionTests
     }
 
     private ConversationRelaySession Session(IVoiceReplyGenerator generator) =>
-        new(_transport, _options, generator, _loader.Object, _incidents, _workItems.Object, NullLogger<ConversationRelaySession>.Instance);
+        new(_transport, _options, generator, _loader.Object, _incidents, _workItems.Object, _rollback.Object, _authors.Object,
+            NullLogger<ConversationRelaySession>.Instance);
 
     // ── On-call calls about a failed deploy ─────────────────────────────────────
 
@@ -140,7 +143,7 @@ public class ConversationRelaySessionTests
         var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
 
         _transport.Push(Prompt("No, not yet."));
-        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.IncidentDeclinedMessage));
+        await _transport.WaitForSentAsync(m => m.Contains(OnCallDialogue.IncidentDeclined));
         _transport.Close();
         await run;
 
@@ -186,7 +189,7 @@ public class ConversationRelaySessionTests
         var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
 
         _transport.Push(Prompt("no"));
-        await _transport.WaitForSentAsync(m => m.Contains(ConversationRelaySession.IncidentDeclinedMessage));
+        await _transport.WaitForSentAsync(m => m.Contains(OnCallDialogue.IncidentDeclined));
         _transport.Push(Prompt("Actually, open an incident."));
         await _transport.WaitForSentAsync(m => _transport.Sent.Count(x => x.Contains("Should I open an incident")) >= 2);
         _workItems.VerifyNoOtherCalls();
@@ -224,7 +227,7 @@ public class ConversationRelaySessionTests
         _transport.Push(Prompt("yes"));
         await _transport.WaitForSentAsync(m => m.Contains("couldn't confirm whether Azure DevOps opened"));
         _transport.Push(Prompt("Can you open an incident?"));
-        await _transport.WaitForSentAsync(m => m.Contains("won't try again on this call"));
+        await _transport.WaitForSentAsync(m => m.Contains("won't try it again on this call"));
         _transport.Close();
         await run;
 

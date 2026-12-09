@@ -23,7 +23,7 @@ public sealed class AdoIncidentWorkItemCreator(HttpClient http) : IIncidentWorkI
     public async Task<int> CreateAsync(VoiceLine line, FailedDeployment deployment, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(line.AdoWorkItemToken))
-            throw new InvalidOperationException("This line has no AdoWorkItemToken, so Velo can't open work items for it.");
+            throw new ActionNotAttemptedException("This line has no AdoWorkItemToken, so Velo can't open work items for it.");
 
         var type = string.IsNullOrWhiteSpace(line.IncidentWorkItemType) ? "Bug" : line.IncidentWorkItemType.Trim();
         var url = $"{line.AdoBaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(line.OrgId)}/{Uri.EscapeDataString(line.ProjectId)}" +

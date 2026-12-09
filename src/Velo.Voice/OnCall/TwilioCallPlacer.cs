@@ -26,7 +26,7 @@ public sealed class TwilioRestCallPlacer(HttpClient http, Microsoft.Extensions.O
     {
         var o = options.Value;
         if (string.IsNullOrWhiteSpace(o.TwilioAccountSid) || string.IsNullOrWhiteSpace(o.TwilioAuthToken))
-            throw new InvalidOperationException("Voice:TwilioAccountSid and Voice:TwilioAuthToken are required to place calls.");
+            throw new ActionNotAttemptedException("Voice:TwilioAccountSid and Voice:TwilioAuthToken are required to place calls.");
 
         using var request = new HttpRequestMessage(
             HttpMethod.Post,

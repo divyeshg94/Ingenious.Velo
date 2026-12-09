@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added — Velo On-Call rollback and PR-author call (Twilio Voice AI Hackathon, off by default)
+- On a failed-deploy call, Velo can now start the team's rollback pipeline and call in the author of a pull request that went in since the last good deploy, each only after a clear spoken yes. The author hears a short brief and can press 1 to be connected to the on-call engineer. Needs a line's `AdoPipelineToken` (Build: Read & execute, Code: Read), `RollbackPipelineId` and `Contacts`. Approvals on the rollback pipeline's environments still apply. See `HACKATHON.md`.
+
 ### Added — Velo On-Call failed-deploy call (Twilio Voice AI Hackathon, off by default)
 - When a deployment run fails, Velo can phone the project's on-call number, say which pull requests went in since the last good deploy, and open an incident work item in Azure DevOps only after a clear spoken yes. Needs `Voice:Enabled`, a line with `OnCallNumber`, `Pin` and `AdoWorkItemToken`, and `Voice:TwilioAccountSid`. See `HACKATHON.md`.
 

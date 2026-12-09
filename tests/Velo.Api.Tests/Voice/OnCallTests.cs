@@ -97,11 +97,10 @@ public class FailedDeploymentTests
     }
 
     [Fact]
-    public void ContextBlock_SaysWhetherTheWorkItemWasOpened()
+    public void ContextBlock_ListsTheFactsAndAuthors()
     {
-        var d = Make(new IncidentPullRequest(1, "One"));
-        d.ContextBlock(null).Should().Contain("not opened");
-        d.ContextBlock(55).Should().Contain("opened as work item 55");
+        var d = Make(new IncidentPullRequest(1, "One", "Dana Lee"));
+        d.ContextBlock().Should().Contain("PR 1: One (by Dana Lee)");
     }
 }
 
@@ -155,6 +154,7 @@ public class FailedDeployCallerTests
     private const string Engineer = "+15559990000";
 
     private readonly Mock<ITwilioCallPlacer> _placer = new();
+    private readonly Mock<IPullRequestAuthorLookup> _authorLookup = new();
     private readonly InMemoryOnCallIncidentStore _store = new();
     private readonly VoiceOptions _options = new()
     {
@@ -173,7 +173,7 @@ public class FailedDeployCallerTests
     private static readonly FailedDeployment Failure = new("org-1", "proj-1", "Deploy", "9", DateTimeOffset.UtcNow, null, null, []);
 
     private FailedDeployCaller Caller() =>
-        new(Options.Create(_options), _placer.Object, _store, NullLogger<FailedDeployCaller>.Instance);
+        new(Options.Create(_options), _placer.Object, _store, _authorLookup.Object, NullLogger<FailedDeployCaller>.Instance);
 
     [Fact]
     public async Task PlacesTheCallFromTheLineToTheOnCallNumber_AndRemembersTheIncident()
