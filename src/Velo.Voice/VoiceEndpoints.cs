@@ -15,10 +15,13 @@ public static class VoiceEndpoints
     public const string RelayPath = "/api/voice/relay";
     public const string AuthorTwimlPath = "/api/voice/author-twiml";
     public const string AuthorConnectPath = "/api/voice/author-connect";
+    public const string JudgePagePath = "/voice/try";
 
     internal const string AuthorNoKeyMessage = "No problem. Goodbye.";
     internal const string AuthorConnectingMessage = "Connecting you now.";
     internal const string AuthorUnknownCallMessage = "Sorry, this call has expired. Goodbye.";
+    internal const string PublicLineBusyMessage =
+        "Thanks for calling Velo On-Call. The demo line has taken all the calls it can today. Please try again tomorrow. Goodbye.";
 
     /// <summary>Registers Velo On-Call services. Endpoints are only mapped when Voice:Enabled is true.</summary>
     public static IServiceCollection AddVeloVoice(this IServiceCollection services, IConfiguration configuration)
@@ -26,6 +29,7 @@ public static class VoiceEndpoints
         services.Configure<VoiceOptions>(configuration.GetSection(VoiceOptions.SectionName));
         services.AddSingleton<IVoiceReplyGenerator, FoundryVoiceReplyGenerator>();
         services.AddSingleton<IOnCallIncidentStore>(_ => new InMemoryOnCallIncidentStore(TimeProvider.System));
+        services.AddSingleton<IPublicLineCallLimiter>(_ => new InMemoryPublicLineCallLimiter(TimeProvider.System));
         services.AddHttpClient<ITwilioCallPlacer, TwilioRestCallPlacer>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<IIncidentWorkItemCreator, AdoIncidentWorkItemCreator>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<IRollbackStarter, AdoRollbackStarter>(c => c.Timeout = TimeSpan.FromSeconds(15));
@@ -44,12 +48,14 @@ public static class VoiceEndpoints
         app.Map(RelayPath, HandleRelayAsync).AllowAnonymous();
         app.MapPost(AuthorTwimlPath, HandleContributorCallAsync).AllowAnonymous().DisableAntiforgery();
         app.MapPost(AuthorConnectPath, HandleContributorConnectAsync).AllowAnonymous().DisableAntiforgery();
+        app.MapGet(JudgePagePath, HandleJudgePage).AllowAnonymous();
         return app;
     }
 
     /// <summary>Twilio's voice webhook: validate the signature, then hand the call to ConversationRelay.</summary>
     internal static async Task<IResult> HandleIncomingCallAsync(
-        HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore incidents, ILoggerFactory loggerFactory)
+        HttpContext ctx, IOptions<VoiceOptions> options, IOnCallIncidentStore incidents,
+        IPublicLineCallLimiter publicLines, ILoggerFactory loggerFactory)
     {
         var o = options.Value;
         var logger = loggerFactory.CreateLogger("Velo.Voice");
@@ -68,6 +74,15 @@ public static class VoiceEndpoints
         var resolution = o.ResolveLine(form["Direction"].ToString(), form["From"].ToString(), form["To"].ToString());
         if (resolution.Status == LineStatus.PinNotConfigured)
             logger.LogWarning("VOICE: a line without AllowAnyCaller has no PIN set; refusing its calls until one is configured");
+
+        // A public demo line answers anyone, so it also has a daily cap. Calls Velo places itself aren't counted.
+        var inbound = !form["Direction"].ToString().StartsWith("outbound", StringComparison.OrdinalIgnoreCase);
+        if (resolution.Status == LineStatus.Allowed && inbound &&
+            !publicLines.TryStartCall(resolution.Line!, form["CallSid"].ToString(), o.PublicLineMaxCallsPerDay))
+        {
+            logger.LogWarning("VOICE: the public demo line reached its daily call cap; turning the caller away");
+            return Results.Content(TwiMLBuilder.SayAndHangUp(PublicLineBusyMessage), "application/xml");
+        }
         var twiml = resolution.Status switch
         {
             LineStatus.Allowed => TwiMLBuilder.ConnectConversationRelay(
@@ -136,6 +151,21 @@ public static class VoiceEndpoints
             && VoiceOptions.NormalizePhone(form["To"].ToString()) == VoiceOptions.NormalizePhone(call.AuthorPhoneNumber);
         if (!matches) logger.LogWarning("VOICE: an author-call request didn't match a call Velo placed");
         return (form, matches ? call : null);
+    }
+
+    /// <summary>
+    /// The judge test page. 404 unless Voice:JudgePage:PhoneNumber belongs to a line that allows any caller,
+    /// so the page can never publish a number that guards real project data.
+    /// </summary>
+    internal static IResult HandleJudgePage(HttpContext ctx, IOptions<VoiceOptions> options)
+    {
+        var o = options.Value;
+        if (JudgePage.FindPublicLine(o) is not { } line) return Results.NotFound();
+
+        ctx.Response.Headers["Content-Security-Policy"] =
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        ctx.Response.Headers.CacheControl = "public, max-age=300";
+        return Results.Content(JudgePage.Render(o, line), "text/html; charset=utf-8");
     }
 
     private static IResult Xml(string twiml) => Results.Content(twiml, "application/xml");

@@ -1,0 +1,5 @@
+{
+  "service": "velo-demo-shop",
+  "checkoutTimeoutSeconds": 30,
+  "paymentProvider": "sandbox"
+}

@@ -1,0 +1,43 @@
+# "Deploy Prod" for the Velo On-Call demo org. It deploys nothing real: the Deploy stage runs the
+# demo shop's smoke test, which fails when a PR sets checkoutTimeoutSeconds below 5.
+# Velo counts it as a deployment because its name contains "Deploy" (DeploymentDetector).
+trigger:
+  branches:
+    include: [main]
+
+# Two scheduled runs on weekdays build up deployment history for the DORA metrics, even on days
+# with no merges.
+schedules:
+  - cron: "0 14,20 * * 1-5"
+    displayName: Weekday deploys
+    branches:
+      include: [main]
+    always: true
+
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Build
+    jobs:
+      - job: Build
+        steps:
+          - script: python3 -m json.tool app/config.json > /dev/null
+            displayName: Validate config
+          - publish: app
+            artifact: shop
+
+  - stage: DeployProduction
+    displayName: Deploy Production
+    dependsOn: Build
+    jobs:
+      - job: Deploy
+        steps:
+          - download: current
+            artifact: shop
+          - script: echo "Deploying velo-demo-shop $(Build.SourceVersion) to production..."
+            displayName: Deploy
+          - script: bash "$(Pipeline.Workspace)/shop/smoke-test.sh"
+            displayName: Smoke test
