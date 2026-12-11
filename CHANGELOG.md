@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added — Velo On-Call setup script for the velo App Service (Twilio Voice AI Hackathon)
+- `infra/voice/configure-velo-app.sh` turns on WebSockets and Always On, gives the app a system-assigned identity with read access to an existing Key Vault, stores any missing voice secrets there, and writes the `Voice` settings as app settings with secrets as Key Vault references. It checks the settings file first (no raw secrets, no placeholders, a PIN on every line that doesn't allow any caller) and creates no Azure resources.
+
 ### Added — Velo On-Call judge page, demo line cap and demo organization kit (Twilio Voice AI Hackathon, off by default)
 - `GET /voice/try` serves a page telling hackathon judges which number to call and what to ask. It's only served when `Voice:JudgePage:PhoneNumber` belongs to a line with `AllowAnyCaller`, so a number guarding real project data is never published. Only https links are shown.
 - A line with `AllowAnyCaller` now takes at most `Voice:PublicLineMaxCallsPerDay` inbound calls per UTC day (50 by default, 0 turns the cap off); later callers hear a short message and the call ends. Lines with a PIN or an allowed-callers list aren't counted.

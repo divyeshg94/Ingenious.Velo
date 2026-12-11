@@ -1,0 +1,31 @@
+{
+  "Enabled": true,
+  "PublicBaseUrl": "https://<your velo api host>",
+  "TwilioAuthToken": "@kv:velo-voice-twilio-auth-token",
+  "TwilioAccountSid": "AC<your account sid>",
+  "FoundryEndpoint": "https://<resource>.services.ai.azure.com/api/projects/<project>",
+  "DeploymentName": "<fast chat model deployment>",
+  "MaxPromptsPerCall": 40,
+  "PublicLineMaxCallsPerDay": 50,
+  "JudgePage": {
+    "PhoneNumber": "+1XXXXXXXXXX",
+    "RepoUrl": "https://github.com/divyeshg94/Ingenious.Velo"
+  },
+  "Lines": [
+    {
+      "PhoneNumber": "+1XXXXXXXXXX",
+      "OrgId": "<demo org name>",
+      "ProjectId": "Velo Demo",
+      "AllowAnyCaller": true,
+      "OnCallNumber": "+1YYYYYYYYYY",
+      "AdoWorkItemToken": "@kv:velo-voice-demo-workitems-pat",
+      "IncidentWorkItemType": "Bug",
+      "AdoPipelineToken": "@kv:velo-voice-demo-pipelines-pat",
+      "RollbackPipelineId": 0,
+      "RollbackPipelineName": "Rollback Prod",
+      "Contacts": [
+        { "AdoUser": "<second demo user's sign-in>", "PhoneNumber": "+1ZZZZZZZZZZ" }
+      ]
+    }
+  ]
+}
