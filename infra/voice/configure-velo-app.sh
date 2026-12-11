@@ -35,15 +35,24 @@ settings=$(jq -e 'if type == "object" then . else error("not an object") end' "$
   || fail "$SETTINGS_FILE isn't a JSON object"
 
 problems=$(jq -r '
-  def secret_keys: ["TwilioAuthToken","ClientSecret","Pin","AdoWorkItemToken","AdoPipelineToken"];
-  [ (if .Enabled != true then "Enabled must be true" else empty end),
+  # .NET binds configuration keys case-insensitively, so secrets are matched the same way.
+  def secret_keys: ["twilioauthtoken","clientsecret","pin","adoworkitemtoken","adopipelinetoken"];
+  def leaves: paths(type | . == "string" or . == "number" or . == "boolean");
+  def e164: type == "string" and test("^\\+[0-9]{8,15}$");
+  [ ([paths | .[] | strings | select(test("^[A-Za-z0-9]+$") | not)] | unique | .[]
+      | "key \"\(.)\" may only use letters and digits; nest objects instead of using __ or :"),
+    (if .Enabled != true then "Enabled must be true" else empty end),
     (if ((.PublicBaseUrl // "") | test("^https://[^<>]+$")) then empty else "PublicBaseUrl must be the https address Twilio calls" end),
     (if ((.Lines // []) | length) == 0 then "Lines is empty" else empty end),
     ((.Lines // []) | to_entries[] | .key as $i | .value |
-      (if ((.PhoneNumber // "") | test("^\\+[0-9]{8,15}$")) then empty else "Lines[\($i)].PhoneNumber must be E.164, like +15551234567" end),
+      (if (.PhoneNumber | e164) then empty else "Lines[\($i)].PhoneNumber must be E.164, like +15551234567" end),
+      (if .OnCallNumber == null or (.OnCallNumber | e164) then empty else "Lines[\($i)].OnCallNumber must be E.164" end),
+      ((.AllowedCallers // []) | to_entries[] | select(.value | e164 | not) | "Lines[\($i)].AllowedCallers[\(.key)] must be E.164"),
+      ((.Contacts // []) | to_entries[] | select(.value.PhoneNumber | e164 | not) | "Lines[\($i)].Contacts[\(.key)].PhoneNumber must be E.164"),
       (if (.OrgId // "") == "" or (.ProjectId // "") == "" then "Lines[\($i)] needs OrgId and ProjectId" else empty end),
       (if .AllowAnyCaller != true and ((.Pin // "") == "") then "Lines[\($i)] needs a Pin unless AllowAnyCaller is true" else empty end)),
-    (paths(scalars) as $p | select(($p[-1] | tostring) as $k | secret_keys | index($k))
+    (if (.JudgePage.PhoneNumber // "") == "" or (.JudgePage.PhoneNumber | e164) then empty else "JudgePage.PhoneNumber must be E.164" end),
+    (leaves as $p | select(($p[-1] | tostring | ascii_downcase) as $k | secret_keys | index($k))
       | getpath($p) as $v | select(($v | tostring | startswith("@kv:")) | not)
       | "\($p | map(tostring) | join(".")) is a secret: write it as \"@kv:<secret-name>\", not the value"),
     (paths(strings) as $p | select(getpath($p) | test("[<>]"))
@@ -108,30 +117,38 @@ fi
 echo "4/6 Secrets"
 secret_names=$(jq -r '[.. | strings | select(startswith("@kv:")) | ltrimstr("@kv:")] | unique | .[]' <<<"$settings")
 for name in $secret_names; do
-  if az keyvault secret show --vault-name "$KEY_VAULT_NAME" -n "$name" --query id -o tsv >/dev/null 2>&1; then
+  if lookup_err=$(az keyvault secret show --vault-name "$KEY_VAULT_NAME" -n "$name" --query id -o tsv 2>&1 >/dev/null); then
     echo "   ${name}: already in the vault, kept"
     continue
   fi
+  # Only a confirmed "not found" may write a new secret; anything else (no permission, a network
+  # error) could otherwise replace a secret that's already there.
+  grep -q "SecretNotFound" <<<"$lookup_err" || fail "couldn't check ${name} in the vault: ${lookup_err}"
   [ -r /dev/tty ] || fail "secret ${name} isn't in the vault and there's no terminal to ask for it"
   printf '   %s: paste the value (not shown), then Enter: ' "$name" > /dev/tty
   IFS= read -rs value < /dev/tty; echo > /dev/tty
   [ -n "$value" ] || fail "no value given for ${name}"
   tmp=$(umask 077 && mktemp)
+  trap 'rm -f -- "$tmp"' EXIT
+  trap 'exit 130' INT TERM
   printf '%s' "$value" > "$tmp"; unset value
   az keyvault secret set --vault-name "$KEY_VAULT_NAME" -n "$name" --file "$tmp" --encoding utf-8 -o none \
-    || { rm -f -- "$tmp"; fail "couldn't save ${name}"; }
+    || fail "couldn't save ${name}"
   rm -f -- "$tmp"
+  trap - EXIT INT TERM
   echo "   ${name}: saved"
 done
 
 # --- 5. App settings -----------------------------------------------------------------------------
 echo "5/6 App settings"
-mapfile -t pairs < <(jq -r --arg uri "$vault_uri" '
-  paths(scalars) as $p | getpath($p) as $v
+# NUL-separated, so a value with a line break stays one setting. false is written too, so turning
+# a flag like AllowAnyCaller off replaces the old true.
+mapfile -d '' -t pairs < <(jq -j --arg uri "$vault_uri" '
+  paths(type | . == "string" or . == "number" or . == "boolean") as $p | getpath($p) as $v
   | "Voice__" + ($p | map(tostring) | join("__")) + "="
     + (if ($v | type) == "string" and ($v | startswith("@kv:"))
        then "@Microsoft.KeyVault(SecretUri=" + $uri + "secrets/" + ($v | ltrimstr("@kv:")) + "/)"
-       else ($v | tostring) end)' <<<"$settings")
+       else ($v | tostring) end) + "\u0000"' <<<"$settings")
 new_keys=$(printf '%s\n' "${pairs[@]}" | cut -d= -f1 | sort)
 old_keys=$(az webapp config appsettings list -g "$RESOURCE_GROUP" -n "$WEBAPP_NAME" \
   --query "[?starts_with(name, 'Voice__')].name" -o tsv | sort)
@@ -153,10 +170,13 @@ for _ in $(seq 1 24); do
   [ "$code" = "400" ] && break
   sleep 5
 done
-if [ "$code" = "400" ]; then echo "   voice endpoints are answering"; else echo "   voice endpoints answered ${code}, expected 400; check the app's logs" >&2; fi
+check_failed=""
+if [ "$code" = "400" ]; then echo "   voice endpoints are answering"
+else echo "   voice endpoints answered ${code}, expected 400; check the app's logs" >&2; check_failed=1; fi
 if [ -n "$judge" ]; then
   page=$(curl -s -o /dev/null -w '%{http_code}' "${base}/voice/try" || true)
-  echo "   judge page ${base}/voice/try: HTTP ${page}"
+  if [ "$page" = "200" ]; then echo "   judge page is up at ${base}/voice/try"
+  else echo "   judge page ${base}/voice/try answered ${page}, expected 200" >&2; check_failed=1; fi
 fi
 
 cat <<NEXT
@@ -166,3 +186,4 @@ Next, in the Twilio console, set each number's voice webhook (HTTP POST) to:
 Key Vault references can take a few minutes to resolve after a new role assignment; if a call
 says the line isn't set up, wait and restart the app once.
 NEXT
+[ -z "$check_failed" ] || exit 1

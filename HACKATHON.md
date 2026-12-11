@@ -135,7 +135,8 @@ The demo runs on the existing `velo` App Service, so it needs no new Azure resou
    identity with read access to the vault's secrets, asks for any secret not yet in the vault (typed
    without echo, never put on a command line), and saves the settings as `Voice__*` app settings with
    secrets as Key Vault references. It only adds or updates settings and lists any older `Voice__`
-   settings it left alone. Saving app settings restarts the app, so run it at a quiet time.
+   settings it left alone. Saving app settings restarts the app, so run it at a quiet time. It ends
+   by calling the voice endpoint and the judge page, and exits with an error if either doesn't answer.
 3. Point each Twilio number's voice webhook at `https://<api-host>/api/voice/twiml`.
 
 The script warns if the plan runs more than one instance; call state is kept in memory, so voice
