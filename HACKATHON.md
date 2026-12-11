@@ -117,6 +117,31 @@ as a single instance (or move them to a shared store). A Twilio trial account ca
 verified numbers, so every on-call and contact number must be verified in the Twilio console until
 the account is upgraded.
 
+## Running it on the velo App Service
+
+The demo runs on the existing `velo` App Service, so it needs no new Azure resources.
+`infra/voice/configure-velo-app.sh` sets it up:
+
+1. Copy `infra/voice/voice.settings.example.json` to `infra/voice/voice.settings.json` (git-ignored) and
+   fill it in. It's the `Voice` section above. Write every secret as `"@kv:<secret-name>"`, never the
+   value; the script refuses a file with a raw secret or a leftover `<placeholder>`.
+2. Run it against an existing Key Vault:
+
+   ```bash
+   RESOURCE_GROUP=<rg> KEY_VAULT_NAME=<vault> ./infra/voice/configure-velo-app.sh
+   ```
+
+   It turns on WebSockets (ConversationRelay needs them) and Always On, gives the app a system-assigned
+   identity with read access to the vault's secrets, asks for any secret not yet in the vault (typed
+   without echo, never put on a command line), and saves the settings as `Voice__*` app settings with
+   secrets as Key Vault references. It only adds or updates settings and lists any older `Voice__`
+   settings it left alone. Saving app settings restarts the app, so run it at a quiet time.
+3. Point each Twilio number's voice webhook at `https://<api-host>/api/voice/twiml`.
+
+The script warns if the plan runs more than one instance; call state is kept in memory, so voice
+needs one. Voice replies use the app's identity (or the configured client secret) against
+`FoundryEndpoint`, the same way Velo's agent does.
+
 ## The judges' line and test page
 
 Judges try Velo On-Call by calling a public demo line: a line with `AllowAnyCaller` that points at the
@@ -144,7 +169,7 @@ judges see it in the demo video rather than on their own phones.
 | Dec 8-9 (done early) | Spoken-yes rollback (starts the team's rollback pipeline) and calling in the PR author |
 | Dec 21-Jan 3 | Interruptions and latency |
 | Dec 9-10 (done early) | Demo ADO org kit, judge test page, daily cap on the public line |
-| Jan 4-10 | Azure environment for the demo |
+| Dec 11 (done early) | Setup script for the existing velo App Service, secrets in Key Vault |
 | Jan 11-17 | Tests, README, architecture diagram |
 | Jan 18-24 | Demo video and submission |
 
