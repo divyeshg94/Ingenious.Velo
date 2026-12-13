@@ -19,6 +19,12 @@ public interface IVoiceReplyGenerator
         VoiceCallContext call,
         IReadOnlyList<VoiceTurn> history,
         CancellationToken ct);
+
+    /// <summary>
+    /// Gets ready to answer (sign-in token, client) while the greeting plays, so the caller's first
+    /// question doesn't wait for it. Must not throw.
+    /// </summary>
+    Task WarmUpAsync(CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>

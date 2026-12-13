@@ -47,9 +47,14 @@ public static class FoundryClientFactory
     /// needs a lightweight call (listing connections) rather than a full agent invocation.</summary>
     public static AIProjectClient BuildProjectClient(
         string endpoint, string? tenantId, string? clientId, string? clientSecret)
-        => new(new Uri(endpoint), BuildCredential(tenantId, clientId, clientSecret));
+        => BuildProjectClient(endpoint, BuildCredential(tenantId, clientId, clientSecret));
 
-    private static TokenCredential BuildCredential(string? tenantId, string? clientId, string? clientSecret)
+    /// <summary>Creates the project client with a credential the caller keeps, for example to fetch its token early.</summary>
+    public static AIProjectClient BuildProjectClient(string endpoint, TokenCredential credential)
+        => new(new Uri(endpoint), credential);
+
+    /// <summary>The credential the project client signs in with: a client secret when all three fields are set, otherwise DefaultAzureCredential.</summary>
+    public static TokenCredential BuildCredential(string? tenantId, string? clientId, string? clientSecret)
     {
         if (!string.IsNullOrEmpty(tenantId) && !string.IsNullOrEmpty(clientId) && !string.IsNullOrEmpty(clientSecret))
             return new ClientSecretCredential(tenantId, clientId, clientSecret);

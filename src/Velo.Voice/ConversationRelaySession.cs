@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Velo.Voice.OnCall;
@@ -33,6 +34,7 @@ public sealed class ConversationRelaySession(
     internal const string PinPromptMessage = "Please enter your PIN on the keypad, then press pound.";
     internal const string PinFailedMessage = "That PIN didn't match. Goodbye.";
     internal const string PinAcceptedShort = "Thanks, you're in.";
+    internal const string OneMoment = "One moment.";
     private const int MaxPinDigits = 16;
     private const int MaxHistoryTurns = 20;
 
@@ -45,6 +47,11 @@ public sealed class ConversationRelaySession(
     private Task? _replyTask;
     private string? _heardBeforeInterrupt;
     private int _promptCount;
+
+    // Time from the caller's last word (Twilio's final prompt) to Velo's first word back, per answer.
+    private readonly List<double> _firstWordMs = [];
+    private readonly object _latencyLock = new();
+    private long _promptFinalAt;
 
     private VoiceLine? _line;
     private string? _callSid;
@@ -86,7 +93,24 @@ public sealed class ConversationRelaySession(
         finally
         {
             await CancelReplyAsync();
+            LogLatencySummary();
         }
+    }
+
+    private void LogLatencySummary()
+    {
+        var times = FirstWordLatenciesMs.Order().ToList();
+        if (times.Count == 0) return;
+        logger.LogInformation(
+            "VOICE: call {CallSid} ended; {Answers} answers, first words after {Median:0} ms median, {Max:0} ms slowest",
+            VoiceLog.Safe(_callSid), times.Count, Median(times), times[^1]);
+    }
+
+    /// <summary>Median of a sorted, non-empty list: the middle value, or the mean of the two middle values.</summary>
+    internal static double Median(IReadOnlyList<double> sorted)
+    {
+        var mid = sorted.Count / 2;
+        return sorted.Count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }
 
     /// <returns>false when the session should end.</returns>
@@ -130,7 +154,10 @@ public sealed class ConversationRelaySession(
                 _pendingPrompt.Clear();
                 if (said.Length == 0) return true;
 
+                var heardAt = Stopwatch.GetTimestamp();
                 await CancelReplyAsync();
+                // Set only once the old reply is stopped, so its last token can't count toward this answer.
+                lock (_latencyLock) _promptFinalAt = heardAt;
 
                 if (++_promptCount > options.MaxPromptsPerCall)
                 {
@@ -141,7 +168,7 @@ public sealed class ConversationRelaySession(
 
                 _history.Add(new VoiceTurn(VoiceSpeaker.Caller, said));
                 TrimHistory();
-                if (_onCall is not null && await _onCall.HandleTurnAsync(said, ct) is { } scripted)
+                if (_onCall is not null && await _onCall.HandleTurnAsync(said, SayOneMomentAsync, ct) is { } scripted)
                 {
                     RefreshContext();
                     await SayAsync(scripted, ct);
@@ -180,6 +207,9 @@ public sealed class ConversationRelaySession(
 
         _line = resolution.Line!;
         _callSid = setup.CallSid;
+        // Nothing about the project is touched: this only signs Velo in to the model, so it's safe
+        // before the PIN check too, and the greeting covers the time it takes.
+        _ = replies.WarmUpAsync(ct);
         if (FindIncident(setup, _line) is { } incident)
             _onCall = new OnCallDialogue(incident, _line, workItems, rollback, authors, logger, setup.CallSid);
         logger.LogInformation("VOICE: call {CallSid} connected ({Direction})",
@@ -226,6 +256,35 @@ public sealed class ConversationRelaySession(
     {
         await SendAsync(RelayOutbound.Text(text, last: true), ct);
         AddVeloTurn(text);
+        RecordFirstWords();
+    }
+
+    /// <summary>Notes how long the caller waited for Velo's first word since their last one, once per answer.</summary>
+    private void RecordFirstWords()
+    {
+        long started;
+        lock (_latencyLock)
+        {
+            started = _promptFinalAt;
+            if (started == 0) return;
+            _promptFinalAt = 0;
+            _firstWordMs.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+        logger.LogInformation("VOICE: call {CallSid} first words after {Ms:0} ms",
+            VoiceLog.Safe(_callSid), Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+    }
+
+    /// <summary>First-word times for this call's answers, in milliseconds (for tests and the end-of-call log).</summary>
+    public IReadOnlyList<double> FirstWordLatenciesMs
+    {
+        get { lock (_latencyLock) return _firstWordMs.ToList(); }
+    }
+
+    /// <summary>Said before a step that calls Azure DevOps, so the caller doesn't hear silence while it runs.</summary>
+    private async Task SayOneMomentAsync(CancellationToken ct)
+    {
+        await SendAsync(RelayOutbound.Text(OneMoment, last: true), ct);
+        RecordFirstWords();
     }
 
     private async Task<bool> CheckPinAsync(string entered, CancellationToken ct)
@@ -300,6 +359,7 @@ public sealed class ConversationRelaySession(
                 if (string.IsNullOrEmpty(token)) continue;
                 spoken.Append(token);
                 await SendAsync(RelayOutbound.Text(token, last: false), ct);
+                if (spoken.Length == token.Length) RecordFirstWords();
             }
 
             await SendAsync(RelayOutbound.Text(string.Empty, last: true), ct);
@@ -317,6 +377,8 @@ public sealed class ConversationRelaySession(
             {
                 await SendAsync(RelayOutbound.Text(ErrorFallback, last: true), CancellationToken.None);
                 AddVeloTurn(ErrorFallback);
+                // Only when nothing of the answer was spoken yet: then the fallback is the caller's first word back.
+                if (spoken.Length == 0) RecordFirstWords();
             }
             catch (Exception sendEx)
             {

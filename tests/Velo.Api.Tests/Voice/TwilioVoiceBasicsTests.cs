@@ -78,6 +78,74 @@ public class TwiMLBuilderTests
         TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi").Should().NotContain("dtmfDetection");
 
     [Fact]
+    public void ConnectConversationRelay_DefaultSpeech_UsesFluxAndIgnoresBackchannel()
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi", speech: new SpeechOptions());
+
+        xml.Should().Contain("transcriptionProvider=\"Deepgram\"")
+            .And.Contain("speechModel=\"flux\"")
+            .And.Contain("ignoreBackchannel=\"true\"")
+            .And.NotContain("eotThreshold")
+            .And.NotContain("interruptSensitivity");
+    }
+
+    [Fact]
+    public void ConnectConversationRelay_TunedSpeech_AddsThresholdAndSensitivity()
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+            speech: new SpeechOptions { EndOfTurnThreshold = 0.6, InterruptSensitivity = "Medium" });
+
+        xml.Should().Contain("eotThreshold=\"0.6\"").And.Contain("interruptSensitivity=\"medium\"");
+    }
+
+    [Theory]
+    [InlineData(0.4, "flux", "bad")]   // threshold out of Twilio's range, unknown sensitivity
+    [InlineData(0.7, "nova-3-general", "")] // threshold only means something with Flux
+    public void ConnectConversationRelay_IgnoresSettingsTwilioWouldReject(double threshold, string model, string sensitivity)
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+            speech: new SpeechOptions { SpeechModel = model, EndOfTurnThreshold = threshold, InterruptSensitivity = sensitivity });
+
+        xml.Should().NotContain("eotThreshold").And.NotContain("interruptSensitivity");
+    }
+
+    [Theory]
+    [InlineData("Google")]
+    [InlineData("")]   // the account's default provider may be Google
+    public void ConnectConversationRelay_FluxWithoutDeepgram_LeavesTheModelOut(string provider)
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+            speech: new SpeechOptions { TranscriptionProvider = provider, EndOfTurnThreshold = 0.6 });
+
+        xml.Should().NotContain("speechModel").And.NotContain("eotThreshold");
+    }
+
+    [Fact]
+    public void ConnectConversationRelay_OtherModel_IsPassedThrough() =>
+        TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+                speech: new SpeechOptions { TranscriptionProvider = "Google", SpeechModel = "telephony" })
+            .Should().Contain("transcriptionProvider=\"Google\"").And.Contain("speechModel=\"telephony\"");
+
+    [Fact]
+    public void ConnectConversationRelay_SpeechSwitchedOff_LeavesTwilioDefaults()
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+            speech: new SpeechOptions { TranscriptionProvider = "", SpeechModel = "", IgnoreBackchannel = false });
+
+        xml.Should().NotContain("transcriptionProvider").And.NotContain("speechModel").And.NotContain("ignoreBackchannel");
+    }
+
+    [Fact]
+    public async Task FoundryWarmUp_WithBadSettings_DoesNotThrow()
+    {
+        var generator = new FoundryVoiceReplyGenerator(Microsoft.Extensions.Options.Options.Create(new VoiceOptions { FoundryEndpoint = "" }));
+
+        var warmUp = () => generator.WarmUpAsync(CancellationToken.None);
+
+        await warmUp.Should().NotThrowAsync();
+    }
+
+    [Fact]
     public void ConnectConversationRelay_OmitsVoiceWhenNotSet() =>
         TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi").Should().NotContain("voice=");
 

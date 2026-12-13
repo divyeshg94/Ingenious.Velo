@@ -99,6 +99,7 @@ public class VoiceEndpointsIntegrationTests(VoiceApiFactory factory) : IClassFix
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/xml");
         body.Should().Contain("<ConversationRelay url=\"wss://voice.test.example/api/voice/relay\"");
+        body.Should().Contain("speechModel=\"flux\"").And.Contain("ignoreBackchannel=\"true\"");
         body.Should().Contain("dtmfDetection=\"true\"").And.Contain("enter your PIN");
     }
 

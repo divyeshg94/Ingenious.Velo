@@ -103,7 +103,14 @@ public sealed partial class OnCallDialogue
     public string Opening() => _incident.SpokenSummary() + AskNext();
 
     /// <returns>What to say, or null when the turn isn't about a step and should go to the model.</returns>
-    public async Task<string?> HandleTurnAsync(string said, CancellationToken ct)
+    public Task<string?> HandleTurnAsync(string said, CancellationToken ct) => HandleTurnAsync(said, null, ct);
+
+    /// <param name="beforeAction">
+    /// Called just before a confirmed step calls Azure DevOps or Twilio, so the session can tell the
+    /// caller to hold on instead of leaving them in silence while it runs.
+    /// </param>
+    /// <returns>What to say, or null when the turn isn't about a step and should go to the model.</returns>
+    public async Task<string?> HandleTurnAsync(string said, Func<CancellationToken, Task>? beforeAction, CancellationToken ct)
     {
         if (_awaiting is { } step)
         {
@@ -120,7 +127,7 @@ public sealed partial class OnCallDialogue
             {
                 case ConfirmationAnswer.Yes:
                     _awaiting = null;
-                    return await RunAsync(step, ct) + " " + FollowUp();
+                    return await RunAsync(step, beforeAction, ct) + " " + FollowUp();
 
                 case ConfirmationAnswer.No:
                     _awaiting = null;
@@ -238,10 +245,20 @@ public sealed partial class OnCallDialogue
         _ => $"Okay, I won't call {FirstName(_author!.AuthorName)}.",
     };
 
-    private async Task<string> RunAsync(OnCallStep step, CancellationToken ct)
+    private async Task<string> RunAsync(OnCallStep step, Func<CancellationToken, Task>? beforeAction, CancellationToken ct)
     {
         if (step == OnCallStep.OpenIncident && string.IsNullOrWhiteSpace(_line.AdoWorkItemToken))
             return IncidentNoToken;
+
+        if (beforeAction is not null)
+        {
+            // The caller already said yes: a failure to say "one moment" must not stop the step.
+            try { await beforeAction(ct); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "VOICE ONCALL: could not tell call {CallSid} to hold on", VoiceLog.Safe(_callSid));
+            }
+        }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(ActionTimeout);

@@ -145,6 +145,7 @@ public class OnCallIntegrationTests(OnCallApiFactory factory) : IClassFixture<On
         factory.WorkItems.Created.Should().BeEmpty();
 
         await SendAsync(socket, """{"type":"prompt","voicePrompt":"Yes, go ahead.","last":true}""");
+        (await ReceiveAsync(socket, timeout.Token)).Should().Contain("One moment.");
         var done = await ReceiveAsync(socket, timeout.Token);
         done.Should().Contain("I opened work item 31");
 
@@ -238,10 +239,12 @@ public class OnCallRollbackIntegrationTests(OnCallRollbackApiFactory factory) : 
         factory.Rollback.Started.Should().Be(0);
 
         await SendAsync(socket, """{"type":"prompt","voicePrompt":"Yes, roll back.","last":true}""");
+        (await ReceiveAsync(socket, timeout.Token)).Should().Contain("One moment.");
         (await ReceiveAsync(socket, timeout.Token)).Should().Contain("run 20261208.4").And.Contain("Should I call Dana");
         factory.Rollback.Started.Should().Be(1);
 
         await SendAsync(socket, """{"type":"prompt","voicePrompt":"Yes.","last":true}""");
+        (await ReceiveAsync(socket, timeout.Token)).Should().Contain("One moment.");
         (await ReceiveAsync(socket, timeout.Token)).Should().Contain("I'm calling Dana now");
         await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
 

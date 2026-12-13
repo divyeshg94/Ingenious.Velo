@@ -52,6 +52,13 @@ public sealed class VoiceOptions
     /// <summary>Twilio voice for text-to-speech. Empty uses the ConversationRelay default.</summary>
     public string? TtsVoice { get; set; }
 
+    /// <summary>
+    /// How Twilio hears the caller and decides they've finished speaking. The defaults use Deepgram's
+    /// Flux model, which detects the end of a turn itself, so Velo starts answering sooner and is cut
+    /// off less often by mistake.
+    /// </summary>
+    public SpeechOptions Speech { get; set; } = new();
+
     /// <summary>Maps a Twilio phone number to the Velo org and project it speaks for.</summary>
     public List<VoiceLine> Lines { get; set; } = [];
 
@@ -231,4 +238,31 @@ public sealed class JudgePageOptions
 
     /// <summary>Link to the demo video. Only https links are shown.</summary>
     public string? VideoUrl { get; set; }
+}
+
+/// <summary>Speech recognition and interruption settings passed to ConversationRelay.</summary>
+public sealed class SpeechOptions
+{
+    /// <summary>Speech-to-text provider. Empty uses the account's default.</summary>
+    public string? TranscriptionProvider { get; set; } = "Deepgram";
+
+    /// <summary>Speech-to-text model. "flux" lets Deepgram end the caller's turn; empty uses the provider default.</summary>
+    public string? SpeechModel { get; set; } = "flux";
+
+    /// <summary>
+    /// How sure Flux must be that the caller finished before Velo answers, 0.5 to 0.9 (Twilio's default 0.8).
+    /// Lower answers sooner but may talk over a caller who paused. Only used with Flux.
+    /// </summary>
+    public double? EndOfTurnThreshold { get; set; }
+
+    /// <summary>Keeps "yeah", "uh-huh" and "okay" from cutting Velo off mid-answer.</summary>
+    public bool IgnoreBackchannel { get; set; } = true;
+
+    /// <summary>"high", "medium" or "low": how much speech it takes to cut Velo off. Empty uses Twilio's default (high).</summary>
+    public string? InterruptSensitivity { get; set; }
+
+    /// <summary>True when Deepgram Flux decides the end of the caller's turn.</summary>
+    public bool UsesFlux =>
+        string.Equals(SpeechModel?.Trim(), "flux", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(TranscriptionProvider?.Trim(), "Deepgram", StringComparison.OrdinalIgnoreCase);
 }

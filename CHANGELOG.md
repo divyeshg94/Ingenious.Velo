@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Changed — Velo On-Call answers sooner and is harder to cut off by accident (Twilio Voice AI Hackathon)
+- Calls use Deepgram's Flux model to decide when the caller has finished speaking, and "uh-huh" or "okay" no longer interrupts Velo mid-answer. Both are set under `Voice:Speech` and can be switched off.
+- Velo signs in to Foundry while the greeting plays, says "One moment." before a confirmed step calls Azure DevOps, and logs how long each caller waited for Velo's first word.
+
 ### Added — Velo On-Call setup script for the velo App Service (Twilio Voice AI Hackathon)
 - `infra/voice/configure-velo-app.sh` turns on WebSockets and Always On, gives the app a system-assigned identity with read access to an existing Key Vault, stores any missing voice secrets there, and writes the `Voice` settings as app settings with secrets as Key Vault references. It checks the settings file first (no raw secrets, no placeholders, a PIN on every line that doesn't allow any caller) and creates no Azure resources.
 
