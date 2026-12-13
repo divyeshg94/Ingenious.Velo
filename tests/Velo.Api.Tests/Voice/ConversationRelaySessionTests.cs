@@ -50,6 +50,85 @@ public class ConversationRelaySessionTests
         new(_transport, _options, generator, _loader.Object, _incidents, _workItems.Object, _rollback.Object, _authors.Object,
             NullLogger<ConversationRelaySession>.Instance);
 
+    // ── Latency ─────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Setup_WarmsUpTheModelBeforeTheFirstQuestion()
+    {
+        var generator = new ScriptedGenerator("unused");
+        var session = Session(generator);
+        _transport.Push(Setup);
+        _transport.Close();
+        await session.RunAsync(CancellationToken.None);
+
+        generator.WarmUps.Should().Be(1);
+        generator.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Setup_OnAPinLine_WarmsUpButLoadsNoProjectData()
+    {
+        var generator = new ScriptedGenerator("unused");
+        var session = Session(generator);
+        _transport.Push(PinSetup);
+        _transport.Close();
+        await session.RunAsync(CancellationToken.None);
+
+        generator.WarmUps.Should().Be(1);
+        _loader.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Setup_RefusedCaller_DoesNotWarmUp()
+    {
+        var generator = new ScriptedGenerator("unused");
+        var session = Session(generator);
+        _transport.Push($$"""{"type":"setup","callSid":"CA2","from":"+15551112222","to":"{{PinNumber}}","direction":"inbound"}""");
+        await session.RunAsync(CancellationToken.None);
+
+        generator.WarmUps.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task EachAnswer_RecordsHowLongTheCallerWaitedForTheFirstWord()
+    {
+        var session = Session(new ScriptedGenerator("Two ", "deploys."));
+        _transport.Push(Setup);
+        _transport.Push(Prompt("How many deploys today?"));
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("\"last\":true") && !m.Contains("deploys."));
+        _transport.Push(Prompt("And yesterday?"));
+        await WaitForAsync(() => session.FirstWordLatenciesMs.Count == 2);
+        _transport.Close();
+        await run;
+
+        session.FirstWordLatenciesMs.Should().HaveCount(2).And.OnlyContain(ms => ms >= 0 && ms < 5000);
+    }
+
+    [Fact]
+    public async Task ACancelledReply_DoesNotCountTowardTheNextAnswersWait()
+    {
+        var generator = new ScriptedGenerator("First ", "answer.") { HoldAfterFirstToken = true };
+        var session = Session(generator);
+        _transport.Push(Setup);
+        _transport.Push(Prompt("First question"));
+        var run = session.RunAsync(CancellationToken.None);
+        await _transport.WaitForSentAsync(m => m.Contains("First "));
+        _transport.Push(Prompt("Second question"));
+        await WaitForAsync(() => generator.Calls.Count == 2 && session.FirstWordLatenciesMs.Count == 2);
+        _transport.Close();
+        await run;
+
+        generator.Calls[0].Cancelled.Should().BeTrue();
+        session.FirstWordLatenciesMs.Should().HaveCount(2);
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!condition()) await Task.Delay(10, timeout.Token);
+    }
+
     // ── On-call calls about a failed deploy ─────────────────────────────────────
 
     private const string OnCallSetup = $$"""{"type":"setup","callSid":"CA50","from":"{{PinNumber}}","to":"{{OnCallEngineer}}","direction":"outbound-api"}""";
@@ -117,6 +196,37 @@ public class ConversationRelaySessionTests
         _workItems.Verify(w => w.CreateAsync(It.Is<VoiceLine>(l => l.PhoneNumber == PinNumber), Failure, It.IsAny<CancellationToken>()), Times.Once);
         generator.Calls.Should().BeEmpty();
         session.History.Should().Contain(new VoiceTurn(VoiceSpeaker.Caller, "Yes, please."));
+    }
+
+    [Fact]
+    public async Task OnCall_SpokenYes_SaysOneMomentBeforeCallingAzureDevOps()
+    {
+        var sentBeforeCreate = new List<string>();
+        _workItems.Setup(w => w.CreateAsync(It.IsAny<VoiceLine>(), Failure, It.IsAny<CancellationToken>()))
+            .Callback(() => sentBeforeCreate.AddRange(_transport.Sent))
+            .ReturnsAsync(4242);
+        var (session, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("Yes"));
+        await _transport.WaitForSentAsync(m => m.Contains("work item 4242"));
+        _transport.Close();
+        await run;
+
+        sentBeforeCreate.Last().Should().Contain(ConversationRelaySession.OneMoment);
+        session.FirstWordLatenciesMs.Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task OnCall_SpokenNo_HasNoHoldOn()
+    {
+        var (_, run) = await AnsweredOnCallAsync(new ScriptedGenerator("unused"));
+
+        _transport.Push(Prompt("No"));
+        await _transport.WaitForSentAsync(m => m.Contains(OnCallDialogue.IncidentDeclined));
+        _transport.Close();
+        await run;
+
+        _transport.Sent.Should().NotContain(m => m.Contains(ConversationRelaySession.OneMoment));
     }
 
     [Fact]
@@ -623,7 +733,14 @@ public class ConversationRelaySessionTests
         }
 
         public List<Invocation> Calls { get; } = [];
+        public int WarmUps;
         public bool HoldAfterFirstToken { get; init; }
+
+        public Task WarmUpAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref WarmUps);
+            return Task.CompletedTask;
+        }
         public Exception? Throw { get; init; }
 
         public async IAsyncEnumerable<string> StreamReplyAsync(

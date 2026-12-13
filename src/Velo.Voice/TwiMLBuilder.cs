@@ -10,7 +10,9 @@ public static class TwiMLBuilder
     /// Turns on DTMF so the caller can type a PIN. Keypresses (and speech) then also cut the greeting short,
     /// because ConversationRelay doesn't report input during speech unless it interrupts.
     /// </param>
-    public static string ConnectConversationRelay(string relayUrl, string welcomeGreeting, string? ttsVoice = null, bool keypadInput = false)
+    /// <param name="speech">Speech recognition and interruption settings; null leaves Twilio's defaults.</param>
+    public static string ConnectConversationRelay(
+        string relayUrl, string welcomeGreeting, string? ttsVoice = null, bool keypadInput = false, SpeechOptions? speech = null)
     {
         var interruptBy = keypadInput ? "any" : "speech";
         var relay = new XElement("ConversationRelay",
@@ -25,7 +27,27 @@ public static class TwiMLBuilder
         if (!string.IsNullOrWhiteSpace(ttsVoice))
             relay.Add(new XAttribute("voice", ttsVoice));
 
+        if (speech is not null) AddSpeech(relay, speech);
+
         return Document(new XElement("Connect", relay));
+    }
+
+    private static readonly string[] Sensitivities = ["high", "medium", "low"];
+
+    private static void AddSpeech(XElement relay, SpeechOptions speech)
+    {
+        if (!string.IsNullOrWhiteSpace(speech.TranscriptionProvider))
+            relay.Add(new XAttribute("transcriptionProvider", speech.TranscriptionProvider.Trim()));
+        if (!string.IsNullOrWhiteSpace(speech.SpeechModel))
+            relay.Add(new XAttribute("speechModel", speech.SpeechModel.Trim()));
+        // Twilio rejects values outside 0.5 to 0.9, and the setting only means something with Flux.
+        if (speech.UsesFlux && speech.EndOfTurnThreshold is >= 0.5 and <= 0.9 and var eot)
+            relay.Add(new XAttribute("eotThreshold", eot.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture)));
+        if (speech.IgnoreBackchannel)
+            relay.Add(new XAttribute("ignoreBackchannel", "true"));
+        var sensitivity = speech.InterruptSensitivity?.Trim().ToLowerInvariant();
+        if (sensitivity is not null && Sensitivities.Contains(sensitivity))
+            relay.Add(new XAttribute("interruptSensitivity", sensitivity));
     }
 
     /// <summary>Reads a PR author their brief and waits for one keypress, posted to <paramref name="actionUrl"/>.</summary>

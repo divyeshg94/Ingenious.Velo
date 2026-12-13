@@ -40,6 +40,13 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
   "TwilioAccountSid": "AC...",                     // needed only to place on-call calls
   "OnCallCooldownMinutes": 15,                     // at most one on-call call per line in this window
   "PublicLineMaxCallsPerDay": 50,                  // inbound calls per UTC day on an AllowAnyCaller line; 0 = no cap
+  "Speech": {                                      // how Twilio hears the caller (these are the defaults)
+    "TranscriptionProvider": "Deepgram",
+    "SpeechModel": "flux",                         // Flux decides when the caller has finished; "" for Twilio's default
+    "IgnoreBackchannel": true,                     // "uh-huh" and "okay" don't cut Velo off
+    // "EndOfTurnThreshold": 0.7,                  // 0.5-0.9, Flux only: lower answers sooner, may talk over a pause
+    // "InterruptSensitivity": "medium"            // high (Twilio default), medium or low
+  },
   "JudgePage": {                                   // the page at /voice/try
     "PhoneNumber": "+1XXXXXXXXXX",                 // must be a line with AllowAnyCaller, or the page is a 404
     "RepoUrl": "https://github.com/divyeshg94/Ingenious.Velo",
@@ -74,6 +81,28 @@ Three wrong tries end the call. A line with neither `Pin` nor `AllowAnyCaller` i
 Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/voice/twiml`.
 Calls to PR authors fetch their TwiML from `/api/voice/author-twiml` and `/api/voice/author-connect`
 themselves, so those need no Twilio console setting.
+
+## Interruptions and response time
+
+Velo streams each answer to Twilio a token at a time, so speech starts with the first words.
+When the caller talks over Velo, Twilio stops playback and reports what was heard; Velo cancels the
+rest of the answer and keeps only the heard part in the conversation, so the model never assumes
+the caller heard something they cut off.
+
+On top of that:
+
+- **Turn detection:** Deepgram's Flux model decides when the caller has finished speaking, rather
+  than waiting out a fixed silence. Twilio's changelog quotes Deepgram at 200 to 600 ms faster
+  replies and about 30% fewer false interruptions.
+- **Backchannel:** "yeah", "uh-huh" and "okay" no longer cut Velo off mid-answer.
+- **Warm start:** when a call connects, Velo signs in to Foundry while the greeting plays, so the
+  first question doesn't wait for a managed identity token. Nothing about the project is loaded
+  for this, so it also runs before the PIN check.
+- **No dead air on actions:** after a spoken yes, Velo says "One moment." before it calls Azure DevOps
+  or places the author call.
+- **Measured:** each answer logs `VOICE: call ... first words after N ms` (from the caller's last word
+  to Velo's first), and each call ends with the median and slowest, so the numbers in the demo come
+  from real calls.
 
 ## Failed-deploy call
 
@@ -168,7 +197,7 @@ judges see it in the demo video rather than on their own phones.
 | Dec 7-13 | Inbound call answers with live DORA metrics |
 | Dec 7-8 (done early) | Failed deploy triggers an outbound call that names the PRs and opens an incident on a spoken yes |
 | Dec 8-9 (done early) | Spoken-yes rollback (starts the team's rollback pipeline) and calling in the PR author |
-| Dec 21-Jan 3 | Interruptions and latency |
+| Dec 12 (done early) | Interruptions and latency: Flux turn detection, backchannel filter, warm start, first-word timing |
 | Dec 9-10 (done early) | Demo ADO org kit, judge test page, daily cap on the public line |
 | Dec 11 (done early) | Setup script for the existing velo App Service, secrets in Key Vault |
 | Jan 11-17 | Tests, README, architecture diagram |

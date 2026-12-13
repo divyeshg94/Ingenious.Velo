@@ -1,7 +1,10 @@
 using System.Runtime.CompilerServices;
 using Azure.AI.Projects;
+using Azure.Core;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Velo.Agent;
 
@@ -42,20 +45,46 @@ public sealed class FoundryVoiceReplyGenerator : IVoiceReplyGenerator
           If the block says a step isn't set up, say so plainly.
         """;
 
-    private readonly Lazy<AIAgent> _agent;
+    /// <summary>The scope Azure.AI.Projects signs in with.</summary>
+    internal const string FoundryScope = "https://ai.azure.com/.default";
 
-    public FoundryVoiceReplyGenerator(IOptions<VoiceOptions> options)
+    private readonly Lazy<TokenCredential> _credential;
+    private readonly Lazy<AIAgent> _agent;
+    private readonly ILogger _logger;
+
+    public FoundryVoiceReplyGenerator(IOptions<VoiceOptions> options, ILogger<FoundryVoiceReplyGenerator>? logger = null)
     {
         var o = options.Value;
+        _logger = logger ?? NullLogger<FoundryVoiceReplyGenerator>.Instance;
+        // One credential for the agent and the warm-up, so the token fetched early is the one the
+        // agent finds in the credential's cache.
+        _credential = new Lazy<TokenCredential>(() => FoundryClientFactory.BuildCredential(o.TenantId, o.ClientId, o.ClientSecret));
         _agent = new Lazy<AIAgent>(() =>
         {
-            AIProjectClient project = FoundryClientFactory.BuildProjectClient(
-                o.FoundryEndpoint, o.TenantId, o.ClientId, o.ClientSecret);
+            AIProjectClient project = FoundryClientFactory.BuildProjectClient(o.FoundryEndpoint, _credential.Value);
             return project.AsAIAgent(
                 model: o.DeploymentName,
                 instructions: Instructions,
                 name: "Velo On-Call");
         });
+    }
+
+    /// <summary>
+    /// Builds the agent and fetches the sign-in token while the greeting plays. On a fresh app the
+    /// managed identity token alone can take a second or more, which the first answer would otherwise wait for.
+    /// </summary>
+    public async Task WarmUpAsync(CancellationToken ct)
+    {
+        try
+        {
+            _ = _agent.Value;
+            await _credential.Value.GetTokenAsync(new TokenRequestContext([FoundryScope]), ct);
+        }
+        catch (Exception ex)
+        {
+            // The first answer will try again and report any real failure to the caller.
+            _logger.LogWarning(ex, "VOICE: could not warm up the Foundry connection");
+        }
     }
 
     public async IAsyncEnumerable<string> StreamReplyAsync(

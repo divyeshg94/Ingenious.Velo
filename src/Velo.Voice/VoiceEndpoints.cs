@@ -89,7 +89,8 @@ public static class VoiceEndpoints
                 BuildPublicUrl(o.PublicBaseUrl, "wss", RelayPath, null),
                 Greeting(o, resolution.Line!, incidents.Find(form["CallSid"].ToString()) is not null),
                 o.TtsVoice,
-                keypadInput: resolution.Line!.RequiresPin),
+                keypadInput: resolution.Line!.RequiresPin,
+                speech: o.Speech),
             LineStatus.CallerNotAllowed => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotAuthorizedMessage),
             _ => TwiMLBuilder.SayAndHangUp(ConversationRelaySession.NotConfiguredMessage),
         };
