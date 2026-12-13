@@ -103,7 +103,14 @@ public sealed class ConversationRelaySession(
         if (times.Count == 0) return;
         logger.LogInformation(
             "VOICE: call {CallSid} ended; {Answers} answers, first words after {Median:0} ms median, {Max:0} ms slowest",
-            VoiceLog.Safe(_callSid), times.Count, times[times.Count / 2], times[^1]);
+            VoiceLog.Safe(_callSid), times.Count, Median(times), times[^1]);
+    }
+
+    /// <summary>Median of a sorted, non-empty list: the middle value, or the mean of the two middle values.</summary>
+    internal static double Median(IReadOnlyList<double> sorted)
+    {
+        var mid = sorted.Count / 2;
+        return sorted.Count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }
 
     /// <returns>false when the session should end.</returns>
@@ -370,6 +377,8 @@ public sealed class ConversationRelaySession(
             {
                 await SendAsync(RelayOutbound.Text(ErrorFallback, last: true), CancellationToken.None);
                 AddVeloTurn(ErrorFallback);
+                // Only when nothing of the answer was spoken yet: then the fallback is the caller's first word back.
+                if (spoken.Length == 0) RecordFirstWords();
             }
             catch (Exception sendEx)
             {

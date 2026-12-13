@@ -673,7 +673,15 @@ public class ConversationRelaySessionTests
         await run;
 
         _transport.Sent.Single().Should().Contain(ConversationRelaySession.ErrorFallback);
+        session.FirstWordLatenciesMs.Should().HaveCount(1, "the fallback is what the caller heard first");
     }
+
+    [Theory]
+    [InlineData(new[] { 400.0 }, 400.0)]
+    [InlineData(new[] { 100.0, 900.0 }, 500.0)]
+    [InlineData(new[] { 100.0, 300.0, 900.0 }, 300.0)]
+    public void Median_AveragesTheTwoMiddleValuesForAnEvenCount(double[] sorted, double expected) =>
+        ConversationRelaySession.Median(sorted).Should().Be(expected);
 
     [Fact]
     public async Task PromptBeforeSetup_IsIgnored()

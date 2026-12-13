@@ -263,6 +263,6 @@ public sealed class SpeechOptions
 
     /// <summary>True when Deepgram Flux decides the end of the caller's turn.</summary>
     public bool UsesFlux =>
-        string.Equals(SpeechModel, "flux", StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(TranscriptionProvider, "Deepgram", StringComparison.OrdinalIgnoreCase);
+        string.Equals(SpeechModel?.Trim(), "flux", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(TranscriptionProvider?.Trim(), "Deepgram", StringComparison.OrdinalIgnoreCase);
 }

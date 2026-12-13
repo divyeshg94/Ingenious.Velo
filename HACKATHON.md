@@ -42,7 +42,7 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
   "PublicLineMaxCallsPerDay": 50,                  // inbound calls per UTC day on an AllowAnyCaller line; 0 = no cap
   "Speech": {                                      // how Twilio hears the caller (these are the defaults)
     "TranscriptionProvider": "Deepgram",
-    "SpeechModel": "flux",                         // Flux decides when the caller has finished; "" for Twilio's default
+    "SpeechModel": "flux",                         // Deepgram only: decides when the caller has finished; "" for the default
     "IgnoreBackchannel": true,                     // "uh-huh" and "okay" don't cut Velo off
     // "EndOfTurnThreshold": 0.7,                  // 0.5-0.9, Flux only: lower answers sooner, may talk over a pause
     // "InterruptSensitivity": "medium"            // high (Twilio default), medium or low

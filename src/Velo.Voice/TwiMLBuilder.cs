@@ -38,7 +38,10 @@ public static class TwiMLBuilder
     {
         if (!string.IsNullOrWhiteSpace(speech.TranscriptionProvider))
             relay.Add(new XAttribute("transcriptionProvider", speech.TranscriptionProvider.Trim()));
-        if (!string.IsNullOrWhiteSpace(speech.SpeechModel))
+        // Flux is Deepgram's: with any other provider (or the account's default, which may be Google),
+        // leave the model out so that provider uses its own default.
+        var fluxElsewhere = string.Equals(speech.SpeechModel?.Trim(), "flux", StringComparison.OrdinalIgnoreCase) && !speech.UsesFlux;
+        if (!string.IsNullOrWhiteSpace(speech.SpeechModel) && !fluxElsewhere)
             relay.Add(new XAttribute("speechModel", speech.SpeechModel.Trim()));
         // Twilio rejects values outside 0.5 to 0.9, and the setting only means something with Flux.
         if (speech.UsesFlux && speech.EndOfTurnThreshold is >= 0.5 and <= 0.9 and var eot)

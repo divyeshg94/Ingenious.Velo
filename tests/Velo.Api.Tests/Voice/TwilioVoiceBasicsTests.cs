@@ -109,6 +109,23 @@ public class TwiMLBuilderTests
         xml.Should().NotContain("eotThreshold").And.NotContain("interruptSensitivity");
     }
 
+    [Theory]
+    [InlineData("Google")]
+    [InlineData("")]   // the account's default provider may be Google
+    public void ConnectConversationRelay_FluxWithoutDeepgram_LeavesTheModelOut(string provider)
+    {
+        var xml = TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+            speech: new SpeechOptions { TranscriptionProvider = provider, EndOfTurnThreshold = 0.6 });
+
+        xml.Should().NotContain("speechModel").And.NotContain("eotThreshold");
+    }
+
+    [Fact]
+    public void ConnectConversationRelay_OtherModel_IsPassedThrough() =>
+        TwiMLBuilder.ConnectConversationRelay("wss://x/relay", "Hi",
+                speech: new SpeechOptions { TranscriptionProvider = "Google", SpeechModel = "telephony" })
+            .Should().Contain("transcriptionProvider=\"Google\"").And.Contain("speechModel=\"telephony\"");
+
     [Fact]
     public void ConnectConversationRelay_SpeechSwitchedOff_LeavesTwilioDefaults()
     {
