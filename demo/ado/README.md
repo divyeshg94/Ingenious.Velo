@@ -38,7 +38,8 @@ after a failed deploy is what Velo measures as time to restore.
 4. Install the Velo extension in the demo organization, open Velo in the project and run a sync.
    That registers the build and pull request webhooks that start the on-call call.
 5. Create the two runtime PATs from `HACKATHON.md` (`AdoWorkItemToken` and `AdoPipelineToken`),
-   scoped to this organization only.
+   scoped to this organization only (global PATs stop working on January 27, 2027), with a custom
+   expiry after judging ends on February 16. The default expiry is 30 days.
 6. Let the schedule run for a couple of weeks before recording, so the metrics have history.
 
 ## Break it on purpose

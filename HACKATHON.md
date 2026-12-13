@@ -61,9 +61,9 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
       "AllowedCallers": [ "+1YYYYYYYYYY" ],         // only these numbers get project data
       "Pin": "<from Key Vault>",                    // required unless AllowAnyCaller is true
       "OnCallNumber": "+1YYYYYYYYYY",               // called when a deploy fails; must be in AllowedCallers
-      "AdoWorkItemToken": "<from Key Vault>",       // PAT with Work Items (Read & write) only
+      "AdoWorkItemToken": "<from Key Vault>",       // org-scoped PAT with Work Items (Read & write) only
       "IncidentWorkItemType": "Bug",                // "Issue" for Basic-process projects
-      "AdoPipelineToken": "<from Key Vault>",       // PAT with Build (Read & execute) and Code (Read)
+      "AdoPipelineToken": "<from Key Vault>",       // org-scoped PAT with Build (Read & execute) and Code (Read)
       "RollbackPipelineId": 17,                     // the pipeline Velo starts on a spoken yes to roll back
       "RollbackPipelineName": "Rollback Prod",      // optional; said out loud in the question
       "Contacts": [                                 // PR authors Velo may call in, by Azure DevOps sign-in
@@ -80,6 +80,10 @@ they come from. Callers not on `AllowedCallers` are turned away before any data 
 Caller ID can be spoofed, so every line that points at real project data also needs a `Pin`.
 The caller types it on the keypad (then #) or says it, and Velo loads nothing until it matches.
 Three wrong tries end the call. A line with neither `Pin` nor `AllowAnyCaller` is refused outright.
+
+Create both PATs in the line's organization only, never "All accessible organizations": Azure DevOps
+stops accepting global PATs on January 27, 2027, while judging runs to February 16. A new PAT expires
+after 30 days unless you pick a custom date, so set one after February 16.
 
 Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/voice/twiml`.
 Calls to PR authors fetch their TwiML from `/api/voice/author-twiml` and `/api/voice/author-connect`
@@ -154,10 +158,15 @@ the account is upgraded.
 The demo runs on the existing `velo` App Service, so it needs no new Azure resources.
 `infra/voice/configure-velo-app.sh` sets it up:
 
-1. Copy `infra/voice/voice.settings.example.json` to `infra/voice/voice.settings.json` (git-ignored) and
+1. In the Foundry project the app already uses (or a new one), deploy a fast chat model that doesn't
+   reason before it answers, such as `gpt-4.1-mini` as Global Standard. `FoundryEndpoint` is the
+   project endpoint from the project's home page and `DeploymentName` is the deployment's name.
+   The app's managed identity needs the **Foundry User** role (formerly Azure AI User) on that project
+   or its resource; the setup script grants only Key Vault access.
+2. Copy `infra/voice/voice.settings.example.json` to `infra/voice/voice.settings.json` (git-ignored) and
    fill it in. It's the `Voice` section above. Write every secret as `"@kv:<secret-name>"`, never the
    value; the script refuses a file with a raw secret or a leftover `<placeholder>`.
-2. Run it against an existing Key Vault:
+3. Run it against an existing Key Vault:
 
    ```bash
    RESOURCE_GROUP=<rg> KEY_VAULT_NAME=<vault> ./infra/voice/configure-velo-app.sh
@@ -169,7 +178,7 @@ The demo runs on the existing `velo` App Service, so it needs no new Azure resou
    secrets as Key Vault references. It only adds or updates settings and lists any older `Voice__`
    settings it left alone. Saving app settings restarts the app, so run it at a quiet time. It ends
    by calling the voice endpoint and the judge page, and exits with an error if either doesn't answer.
-3. Point each Twilio number's voice webhook at `https://<api-host>/api/voice/twiml`.
+4. Point each Twilio number's voice webhook at `https://<api-host>/api/voice/twiml`.
 
 The script warns if the plan runs more than one instance; call state is kept in memory, so voice
 needs one. Voice replies use the app's identity (or the configured client secret) against
