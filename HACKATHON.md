@@ -3,6 +3,9 @@
 Velo's entry for the Twilio Voice AI Hackathon (Track 1). Each milestone lands on `master` as its
 own pull request; everything stays off until `Voice:Enabled` is `true`.
 
+The architecture diagram, the failed-deploy call flow and where each safety line is enforced are in
+[docs/architecture/velo-on-call.md](docs/architecture/velo-on-call.md).
+
 ## The idea
 
 A failed production deploy at 3 AM shouldn't mean opening five tabs. Velo On-Call is a voice
@@ -189,6 +192,23 @@ resets when the API restarts. Calls Velo places itself aren't counted.
 The demo line answers questions only. The failed-deploy call goes to the line's `OnCallNumber`, so
 judges see it in the demo video rather than on their own phones.
 
+## Tests
+
+```bash
+dotnet test Velo.sln
+```
+
+Unit tests cover each piece on its own. `tests/Velo.Api.IntegrationTests/CallJourneyIntegrationTests.cs`
+walks whole calls through the real API host, signed webhooks and the ConversationRelay WebSocket, with
+Twilio, the model and Azure DevOps replaced by stand-ins:
+
+- a judge dials the number on `/voice/try` and gets an answer with no PIN;
+- someone enters a wrong PIN three times and is hung up on before any project data is loaded;
+- a caller cuts Velo off mid-answer, and Velo stops and answers the new question;
+- the on-call engineer says no to every step, and nothing is written to Azure DevOps and nobody else is called.
+
+`OnCallIntegrationTests.cs` walks the yes path, from a failed deploy to the PR author pressing 1.
+
 ## Milestones
 
 | Dates | Milestone |
@@ -200,7 +220,7 @@ judges see it in the demo video rather than on their own phones.
 | Dec 12 (done early) | Interruptions and latency: Flux turn detection, backchannel filter, warm start, first-word timing |
 | Dec 9-10 (done early) | Demo ADO org kit, judge test page, daily cap on the public line |
 | Dec 11 (done early) | Setup script for the existing velo App Service, secrets in Key Vault |
-| Jan 11-17 | Tests, README, architecture diagram |
+| Dec 13 (done early) | Call journey tests, README, architecture diagram |
 | Jan 18-24 | Demo video and submission |
 
 ## Deliberately left out

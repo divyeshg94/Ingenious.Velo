@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Added — Velo On-Call call journey tests, README section and architecture diagram (Twilio Voice AI Hackathon)
+- `CallJourneyIntegrationTests` walks whole calls through the real API host: a judge dialling the demo number, a wrong PIN three times, a caller cutting Velo off mid-answer, and an engineer saying no to every step of a failed-deploy call.
+- `docs/architecture/velo-on-call.md` has the component diagram, the failed-deploy call flow and where each safety line is enforced; the README now describes Velo On-Call and links to it.
+
 ### Changed — Velo On-Call answers sooner and is harder to cut off by accident (Twilio Voice AI Hackathon)
 - Calls use Deepgram's Flux model to decide when the caller has finished speaking, and "uh-huh" or "okay" no longer interrupts Velo mid-answer. Both are set under `Voice:Speech` and can be switched off.
 - Velo signs in to Foundry while the greeting plays, says "One moment." before a confirmed step calls Azure DevOps, and logs how long each caller waited for Velo's first word.
