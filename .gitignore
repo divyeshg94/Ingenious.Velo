@@ -40,3 +40,6 @@ Thumbs.db
 /src/Velo.Extension/*.vsix
 /docs/pipeiq_mock_screens1.html
 /docs/Velo_Blueprint_v2_1.docx
+
+# Velo On-Call app settings for configure-velo-app.sh (holds phone numbers)
+infra/voice/voice.settings.json
