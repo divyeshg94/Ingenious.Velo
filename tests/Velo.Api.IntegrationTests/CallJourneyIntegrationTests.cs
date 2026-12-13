@@ -123,8 +123,57 @@ public class JudgeCallJourneyTests(PublicLineApiFactory factory) : IClassFixture
     private static string Token(string message) => Regex.Match(message, "\"token\":\"([^\"]*)\"").Groups[1].Value;
 }
 
+/// <summary>VoiceApiFactory that counts every project-data load and every model reply.</summary>
+public class CountingVoiceApiFactory : VoiceApiFactory
+{
+    public CountingLoader Loader { get; } = new();
+    public CountingGenerator Generator { get; } = new();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IVoiceContextLoader>();
+            services.AddSingleton<IVoiceContextLoader>(Loader);
+            services.RemoveAll<IVoiceReplyGenerator>();
+            services.AddSingleton<IVoiceReplyGenerator>(Generator);
+        });
+    }
+
+    public sealed class CountingLoader : IVoiceContextLoader
+    {
+        public int Loads;
+        public Task<string> LoadAsync(VoiceLine line, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Loads);
+            return Task.FromResult(IVoiceContextLoader.Format("CFR 4% [Elite]", "3 runs", "2 PRs"));
+        }
+    }
+
+    public sealed class CountingGenerator : IVoiceReplyGenerator
+    {
+        public int Replies;
+        public int WarmUps;
+
+        public Task WarmUpAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref WarmUps);
+            return Task.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<string> StreamReplyAsync(
+            VoiceCallContext call, IReadOnlyList<VoiceTurn> history, [EnumeratorCancellation] CancellationToken ct)
+        {
+            Interlocked.Increment(ref Replies);
+            await Task.Yield();
+            yield return "You asked: " + history[^1].Text;
+        }
+    }
+}
+
 /// <summary>Someone who isn't on the team rings a line that needs a PIN.</summary>
-public class WrongPinCallJourneyTests(VoiceApiFactory factory) : IClassFixture<VoiceApiFactory>
+public class WrongPinCallJourneyTests(CountingVoiceApiFactory factory) : IClassFixture<CountingVoiceApiFactory>
 {
     [Fact]
     public async Task WrongPinThreeTimes_HangsUpBeforeAnyProjectData()
@@ -144,7 +193,11 @@ public class WrongPinCallJourneyTests(VoiceApiFactory factory) : IClassFixture<V
         await call.WaitForAsync("\"type\":\"end\"");
 
         call.Heard.Should().Contain(m => m.Contains("That PIN didn't match. Goodbye."));
-        call.Heard.Should().NotContain(m => m.Contains("You asked"), "a question before the PIN never reaches the model");
+        call.Heard.Should().NotContain(m => m.Contains("You asked"));
+
+        // Signing in to the model early is allowed; reading the project or asking the model anything is not.
+        factory.Loader.Loads.Should().Be(0, "no project data is loaded before the PIN matches");
+        factory.Generator.Replies.Should().Be(0, "a question before the PIN never reaches the model");
     }
 }
 
@@ -177,6 +230,7 @@ public class BargeInApiFactory : PublicLineApiFactory
             if (Interlocked.Increment(ref _calls) == 1)
             {
                 yield return "Your deploys are ";
+                yield return "fine, and lead time is ";
                 try { await Task.Delay(Timeout.Infinite, ct); }
                 finally { if (ct.IsCancellationRequested) Interlocked.Increment(ref Cancelled); }
                 yield return "never heard.";
@@ -202,9 +256,10 @@ public class BargeInCallJourneyTests(BargeInApiFactory factory) : IClassFixture<
 
         await using var call = await twilio.ConnectAsync("CA-barge", caller, PublicLineApiFactory.DemoNumber);
         await call.SayAsync("Give me the full status.");
-        await call.WaitForAsync("Your deploys are ");
+        await call.WaitForAsync("fine, and lead time is ");
 
-        // Twilio stops the audio and reports how far the caller got before they spoke.
+        // Velo had sent more than the caller heard. Twilio stops the audio and reports how far they got,
+        // and only that part is kept in what the model sees next.
         await call.SendAsync("""{"type":"interrupt","utteranceUntilInterrupt":"Your deploys are","durationUntilInterruptMs":700}""");
         await call.SayAsync("Just the failure rate.");
         await call.WaitForAsync("Change failure rate is 4 percent.");
