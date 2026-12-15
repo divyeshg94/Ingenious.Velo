@@ -64,6 +64,14 @@ Built on **Microsoft Foundry** + **Azure PaaS**. Native Azure DevOps extension �
 - **`Velo@1` Pipeline Task** — optional instrumentation step in YAML pipelines
 - One-click install from the Visual Studio Marketplace; no infrastructure required for end users
 
+### Velo On-Call (voice, Twilio Voice AI Hackathon)
+- **Call in** and ask how the team is doing; Velo answers from live DORA metrics
+- **Get called** when a production deploy fails: Velo names the pull requests since the last good deploy
+- **Spoken yes before every action**: open an incident work item, start the rollback pipeline, call in the PR author
+- Built on **Twilio ConversationRelay** and **Microsoft Foundry**; off unless `Voice:Enabled` is `true`
+
+See [HACKATHON.md](HACKATHON.md) to set it up and [the On-Call architecture](docs/architecture/velo-on-call.md) for how the pieces fit.
+
 ---
 
 ## Tech Stack
@@ -96,6 +104,9 @@ Azure DevOps ──────────────►│  Azure SQL Serverl
                             │  GPT-4o (cached by pipeline) │
                             └─────────────────────────────┘
 ```
+
+Velo On-Call adds a Twilio voice path to the same API; its diagram and call flow are in
+[docs/architecture/velo-on-call.md](docs/architecture/velo-on-call.md).
 
 ---
 
@@ -176,9 +187,12 @@ Ingenious.Velo/
 │   ├── Velo.Extension/     # Angular 19 ADO Extension
 │   ├── Velo.Api/           # ASP.NET Core 9 REST API
 │   ├── Velo.Agent/         # Microsoft Foundry AI Agent
+│   ├── Velo.Voice/         # Velo On-Call: Twilio voice endpoints and call logic
 │   ├── Velo.SQL/           # EF Core DbContext + migrations
 │   └── Velo.Shared/        # Shared models and contracts
-├── infra/                  # Bicep IaC (dev/staging/prod)
+├── tests/                  # Unit and integration tests (xUnit)
+├── demo/ado/               # Demo Azure DevOps org kit for Velo On-Call
+├── infra/                  # Bicep IaC (dev/staging/prod); infra/voice sets up On-Call
 ├── db/migrations/          # SQL migrations (001–015)
 └── docs/                   # Architecture, API, and dev docs
 ```
@@ -199,6 +213,7 @@ Ingenious.Velo/
 | Team Health | Pipeline stability scores per team and repository |
 | Angular Extension | Project Hub, Dashboard Widget, Pipeline Task — all tabs wired to live API |
 | Database | 15 SQL migrations, EF Core 9, row-level security hardening |
+| Velo On-Call | Voice line with live DORA answers; failed-deploy call with spoken-yes incident, rollback and PR-author call |
 
 ### Up Next
 

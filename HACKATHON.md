@@ -3,6 +3,9 @@
 Velo's entry for the Twilio Voice AI Hackathon (Track 1). Each milestone lands on `master` as its
 own pull request; everything stays off until `Voice:Enabled` is `true`.
 
+The architecture diagram, the failed-deploy call flow and where each safety line is enforced are in
+[docs/architecture/velo-on-call.md](docs/architecture/velo-on-call.md).
+
 ## The idea
 
 A failed production deploy at 3 AM shouldn't mean opening five tabs. Velo On-Call is a voice
@@ -58,9 +61,9 @@ Voice is off unless `Voice:Enabled` is `true`, so the existing API behaves exact
       "AllowedCallers": [ "+1YYYYYYYYYY" ],         // only these numbers get project data
       "Pin": "<from Key Vault>",                    // required unless AllowAnyCaller is true
       "OnCallNumber": "+1YYYYYYYYYY",               // called when a deploy fails; must be in AllowedCallers
-      "AdoWorkItemToken": "<from Key Vault>",       // PAT with Work Items (Read & write) only
+      "AdoWorkItemToken": "<from Key Vault>",       // org-scoped PAT with Work Items (Read & write) only
       "IncidentWorkItemType": "Bug",                // "Issue" for Basic-process projects
-      "AdoPipelineToken": "<from Key Vault>",       // PAT with Build (Read & execute) and Code (Read)
+      "AdoPipelineToken": "<from Key Vault>",       // org-scoped PAT with Build (Read & execute) and Code (Read)
       "RollbackPipelineId": 17,                     // the pipeline Velo starts on a spoken yes to roll back
       "RollbackPipelineName": "Rollback Prod",      // optional; said out loud in the question
       "Contacts": [                                 // PR authors Velo may call in, by Azure DevOps sign-in
@@ -77,6 +80,10 @@ they come from. Callers not on `AllowedCallers` are turned away before any data 
 Caller ID can be spoofed, so every line that points at real project data also needs a `Pin`.
 The caller types it on the keypad (then #) or says it, and Velo loads nothing until it matches.
 Three wrong tries end the call. A line with neither `Pin` nor `AllowAnyCaller` is refused outright.
+
+Create both PATs in the line's organization only, never "All accessible organizations": Azure DevOps
+stops accepting global PATs on January 27, 2027, while judging runs to February 16. A new PAT expires
+after 30 days unless you pick a custom date, so set one after February 16.
 
 Point the Twilio number's voice webhook (HTTP POST) at `https://<api-host>/api/voice/twiml`.
 Calls to PR authors fetch their TwiML from `/api/voice/author-twiml` and `/api/voice/author-connect`
@@ -151,10 +158,15 @@ the account is upgraded.
 The demo runs on the existing `velo` App Service, so it needs no new Azure resources.
 `infra/voice/configure-velo-app.sh` sets it up:
 
-1. Copy `infra/voice/voice.settings.example.json` to `infra/voice/voice.settings.json` (git-ignored) and
+1. In the Foundry project the app already uses (or a new one), deploy a fast chat model that doesn't
+   reason before it answers, such as `gpt-4.1-mini` as Global Standard. `FoundryEndpoint` is the
+   project endpoint from the project's home page and `DeploymentName` is the deployment's name.
+   The app's managed identity needs the **Foundry User** role (formerly Azure AI User) on that project
+   or its resource; the setup script grants only Key Vault access.
+2. Copy `infra/voice/voice.settings.example.json` to `infra/voice/voice.settings.json` (git-ignored) and
    fill it in. It's the `Voice` section above. Write every secret as `"@kv:<secret-name>"`, never the
    value; the script refuses a file with a raw secret or a leftover `<placeholder>`.
-2. Run it against an existing Key Vault:
+3. Run it against an existing Key Vault:
 
    ```bash
    RESOURCE_GROUP=<rg> KEY_VAULT_NAME=<vault> ./infra/voice/configure-velo-app.sh
@@ -166,7 +178,7 @@ The demo runs on the existing `velo` App Service, so it needs no new Azure resou
    secrets as Key Vault references. It only adds or updates settings and lists any older `Voice__`
    settings it left alone. Saving app settings restarts the app, so run it at a quiet time. It ends
    by calling the voice endpoint and the judge page, and exits with an error if either doesn't answer.
-3. Point each Twilio number's voice webhook at `https://<api-host>/api/voice/twiml`.
+4. Point each Twilio number's voice webhook at `https://<api-host>/api/voice/twiml`.
 
 The script warns if the plan runs more than one instance; call state is kept in memory, so voice
 needs one. Voice replies use the app's identity (or the configured client secret) against
@@ -189,6 +201,23 @@ resets when the API restarts. Calls Velo places itself aren't counted.
 The demo line answers questions only. The failed-deploy call goes to the line's `OnCallNumber`, so
 judges see it in the demo video rather than on their own phones.
 
+## Tests
+
+```bash
+dotnet test Velo.sln
+```
+
+Unit tests cover each piece on its own. `tests/Velo.Api.IntegrationTests/CallJourneyIntegrationTests.cs`
+walks whole calls through the real API host, signed webhooks and the ConversationRelay WebSocket, with
+Twilio, the model and Azure DevOps replaced by stand-ins:
+
+- a judge dials the number on `/voice/try` and gets an answer with no PIN;
+- someone enters a wrong PIN three times and is hung up on before any project data is loaded;
+- a caller cuts Velo off mid-answer, and Velo stops and answers the new question;
+- the on-call engineer says no to every step, and nothing is written to Azure DevOps and nobody else is called.
+
+`OnCallIntegrationTests.cs` walks the yes path, from a failed deploy to the PR author pressing 1.
+
 ## Milestones
 
 | Dates | Milestone |
@@ -200,7 +229,7 @@ judges see it in the demo video rather than on their own phones.
 | Dec 12 (done early) | Interruptions and latency: Flux turn detection, backchannel filter, warm start, first-word timing |
 | Dec 9-10 (done early) | Demo ADO org kit, judge test page, daily cap on the public line |
 | Dec 11 (done early) | Setup script for the existing velo App Service, secrets in Key Vault |
-| Jan 11-17 | Tests, README, architecture diagram |
+| Dec 13 (done early) | Call journey tests, README, architecture diagram |
 | Jan 18-24 | Demo video and submission |
 
 ## Deliberately left out
