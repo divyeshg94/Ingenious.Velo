@@ -18,6 +18,7 @@ public class SyncControllerTests
     private readonly Mock<IAdoPipelineIngestService> _ingestMock = new();
     private readonly Mock<IDoraComputeService> _doraServiceMock = new();
     private readonly Mock<IAdoServiceHookService> _hookServiceMock = new();
+    private readonly Mock<IAdoWorkItemIngestService> _workItemIngestMock = new();
     private readonly SyncController _sut;
 
     public SyncControllerTests()
@@ -26,6 +27,7 @@ public class SyncControllerTests
             _ingestMock.Object,
             _doraServiceMock.Object,
             _hookServiceMock.Object,
+            _workItemIngestMock.Object,
             NullLogger<SyncController>.Instance);
     }
 
@@ -83,6 +85,49 @@ public class SyncControllerTests
         var result = await _sut.Sync("proj1", CancellationToken.None);
 
         result.Should().BeOfType<OkObjectResult>();
+    }
+
+    [Fact]
+    public async Task Sync_BackfillsWorkItemHistory_BeforeComputingMetrics()
+    {
+        SetContext("myorg");
+        var calls = new List<string>();
+        _ingestMock.Setup(i => i.IngestAsync("myorg", "proj1", "test-token", It.IsAny<CancellationToken>()))
+                   .ReturnsAsync(3);
+        _workItemIngestMock.Setup(w => w.IngestAsync("myorg", "proj1", "test-token", It.IsAny<CancellationToken>()))
+                           .Callback(() => calls.Add("work-items"))
+                           .ReturnsAsync(7);
+        _doraServiceMock.Setup(d => d.ComputeAndSaveAsync("myorg", "proj1", It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                        .Callback(() => calls.Add("compute"))
+                        .ReturnsAsync(new DoraMetricsDto());
+
+        _hookServiceMock.Setup(h => h.RegisterAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                        .ReturnsAsync(new WebhookStatusDto { IsRegistered = true });
+
+        var result = await _sut.Sync("proj1", CancellationToken.None);
+
+        result.Should().BeOfType<OkObjectResult>();
+        calls.Should().Equal("work-items", "compute");
+        var body = ((OkObjectResult)result).Value!;
+        body.GetType().GetProperty("workItemEventsIngested")!.GetValue(body).Should().Be(7);
+    }
+
+    [Fact]
+    public async Task Sync_StillSucceeds_WhenWorkItemBackfillThrows()
+    {
+        SetContext("myorg");
+        _ingestMock.Setup(i => i.IngestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync(5);
+        _workItemIngestMock.Setup(w => w.IngestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                           .ThrowsAsync(new HttpRequestException("ADO down"));
+        _doraServiceMock.Setup(d => d.ComputeAndSaveAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>())).ReturnsAsync(new DoraMetricsDto());
+
+        _hookServiceMock.Setup(h => h.RegisterAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                        .ReturnsAsync(new WebhookStatusDto { IsRegistered = true });
+
+        var result = await _sut.Sync("proj1", CancellationToken.None);
+
+        result.Should().BeOfType<OkObjectResult>();
+        _doraServiceMock.Verify(d => d.ComputeAndSaveAsync("myorg", "proj1", null, null, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

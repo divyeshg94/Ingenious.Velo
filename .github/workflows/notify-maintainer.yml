@@ -1,0 +1,42 @@
+# Make sure the maintainer hears about issues from users.
+#
+# GitHub only emails the repository owner about other people's issues when the
+# owner watches the repository. This workflow does not rely on that: when someone
+# other than the owner opens or reopens an issue, or comments on an issue that has
+# no assignee, it assigns the issue to the owner and labels it needs-triage.
+# Being assigned by someone else (here, github-actions) sends the owner a
+# notification and subscribes them to every later comment on that issue.
+#
+# No issue text is passed to a shell, so issue content cannot run commands here.
+
+name: Notify maintainer of user issues
+
+on:
+  issues:
+    types: [opened, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+jobs:
+  assign-owner:
+    # Skip the owner's own activity, bots, and comments on pull requests.
+    if: >-
+      github.actor != github.repository_owner &&
+      github.event.sender.type != 'Bot' &&
+      github.event.issue.pull_request == null &&
+      (github.event_name == 'issues' || toJSON(github.event.issue.assignees) == '[]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign the issue to the repository owner and label it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh api -X POST "repos/$REPO/issues/$ISSUE/assignees" -f "assignees[]=$OWNER" --silent
+          gh api -X POST "repos/$REPO/issues/$ISSUE/labels" -f "labels[]=needs-triage" --silent
+          echo "Assigned #$ISSUE to $OWNER and labelled it needs-triage."

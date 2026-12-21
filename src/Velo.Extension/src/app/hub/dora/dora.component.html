@@ -321,7 +321,7 @@
           {{ latest.reworkRate | number:'1.1-1' }}<span class="m-card__unit"> %</span>
         </div>
         <div class="m-card__note" *ngIf="latest.isReworkRateEstimated">
-          <span class="tag-no-data" title="No work-item events received yet. Connect ADO service hooks to enable this metric.">insufficient data</span>
+          <span class="tag-no-data" title="No work item was completed in the last 30 days. Sync loads recent work item history; new state changes arrive through the work item service hook.">insufficient data</span>
         </div>
         <div class="m-card__trend" *ngIf="previous && !latest.isReworkRateEstimated">
           <span

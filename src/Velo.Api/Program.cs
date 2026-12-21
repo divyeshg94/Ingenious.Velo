@@ -92,6 +92,7 @@ builder.Services.AddSingleton<Velo.Api.Services.FailedDeployOnCallTrigger>();
     builder.Services.AddScoped<IDoraComputeService, DoraComputeService>();
     builder.Services.AddScoped<IAdoPipelineIngestService, AdoPipelineIngestService>();
     builder.Services.AddScoped<IAdoPrDiffIngestService, AdoPrDiffIngestService>();
+    builder.Services.AddScoped<IAdoWorkItemIngestService, AdoWorkItemIngestService>();
     builder.Services.AddScoped<IPrSizeMetricsService, PrSizeMetricsService>();
     builder.Services.AddScoped<ITeamHealthComputeService, TeamHealthComputeService>();
     builder.Services.AddScoped<IAdoServiceHookService, AdoServiceHookService>();

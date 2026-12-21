@@ -449,4 +449,100 @@ public class WebhookControllerTests : IDisposable
             It.Is<Velo.Shared.Models.PipelineRunDto>(r => r.OrgId == "myorg"),
             It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    // ── Work item updated ─────────────────────────────────────────────────────────
+
+    // Shape of a real workitem.updated delivery: numeric and identity field values,
+    // GUID-only resource containers plus base URL, a revision carrying the project
+    // name, and revisedDate set to ADO's 9999-01-01 "latest revision" marker.
+    private const string WorkItemUpdatedPayload = """
+    {
+      "eventType": "workitem.updated",
+      "resource": {
+        "id": 12,
+        "workItemId": 5,
+        "rev": 3,
+        "revisedBy": { "id": "a1", "displayName": "Jamal Hartnett" },
+        "revisedDate": "9999-01-01T00:00:00Z",
+        "fields": {
+          "System.Rev": { "oldValue": 2, "newValue": 3 },
+          "System.State": { "oldValue": "Active", "newValue": "Resolved" },
+          "System.ChangedDate": { "oldValue": "2026-12-01T09:00:00Z", "newValue": "2026-12-02T10:30:00Z" },
+          "System.ChangedBy": { "oldValue": { "displayName": "A" }, "newValue": { "displayName": "Jamal Hartnett" } }
+        },
+        "revision": {
+          "id": 5,
+          "rev": 3,
+          "fields": {
+            "System.TeamProject": "FabrikamCloud",
+            "System.WorkItemType": "Bug",
+            "System.Rev": 3,
+            "System.AssignedTo": { "displayName": "Jamal Hartnett" }
+          }
+        },
+        "url": "https://dev.azure.com/fabrikam/_apis/wit/workItems/5/updates/12"
+      },
+      "resourceContainers": {
+        "collection": { "id": "c3c3c3c3-0000-0000-0000-000000000001", "baseUrl": "https://dev.azure.com/fabrikam/" },
+        "account": { "id": "a2a2a2a2-0000-0000-0000-000000000002", "baseUrl": "https://dev.azure.com/fabrikam/" },
+        "project": { "id": "00aa00aa-bb11-cc22-dd33-44ee44ee44ee" }
+      }
+    }
+    """;
+
+    [Fact]
+    public async Task WorkItemUpdated_SavesTransition_UnderOrgAndProjectNames()
+    {
+        Velo.Shared.Models.WorkItemEventDto? saved = null;
+        _repoMock.Setup(r => r.SaveWorkItemEventAsync(It.IsAny<Velo.Shared.Models.WorkItemEventDto>(), It.IsAny<CancellationToken>()))
+                 .Callback<Velo.Shared.Models.WorkItemEventDto, CancellationToken>((e, _) => saved = e)
+                 .Returns(Task.CompletedTask);
+        SetupRequestWithBody(WorkItemUpdatedPayload);
+
+        var result = await _sut.AdoEvent(CancellationToken.None);
+
+        result.Should().BeOfType<OkResult>();
+        saved.Should().NotBeNull();
+        saved!.OrgId.Should().Be("fabrikam");
+        saved.ProjectId.Should().Be("FabrikamCloud");
+        saved.WorkItemId.Should().Be(5);
+        saved.WorkItemType.Should().Be("Bug");
+        saved.OldState.Should().Be("Active");
+        saved.NewState.Should().Be("Resolved");
+        saved.ChangedAt.Should().Be(new DateTimeOffset(2026, 12, 2, 10, 30, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task WorkItemUpdated_SkipsUpdatesWithoutStateChange()
+    {
+        var payload = WorkItemUpdatedPayload.Replace(
+            "\"System.State\": { \"oldValue\": \"Active\", \"newValue\": \"Resolved\" },", "");
+        SetupRequestWithBody(payload);
+
+        var result = await _sut.AdoEvent(CancellationToken.None);
+
+        result.Should().BeOfType<OkResult>();
+        _repoMock.Verify(r => r.SaveWorkItemEventAsync(It.IsAny<Velo.Shared.Models.WorkItemEventDto>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task WorkItemUpdated_ResolvesProjectGuid_ThroughThatProjectsMapping()
+    {
+        // No System.TeamProject in the payload: only the project GUID is known.
+        _dbContext.ProjectMappings.Add(new Velo.SQL.Models.ProjectMapping
+            { OrgId = "fabrikam", ProjectGuid = "00aa00aa-bb11-cc22-dd33-44ee44ee44ee", ProjectName = "FabrikamCloud" });
+        _dbContext.ProjectMappings.Add(new Velo.SQL.Models.ProjectMapping
+            { OrgId = "fabrikam", ProjectGuid = "99999999-0000-0000-0000-000000000000", ProjectName = "OtherProject" });
+        await _dbContext.SaveChangesAsync();
+
+        Velo.Shared.Models.WorkItemEventDto? saved = null;
+        _repoMock.Setup(r => r.SaveWorkItemEventAsync(It.IsAny<Velo.Shared.Models.WorkItemEventDto>(), It.IsAny<CancellationToken>()))
+                 .Callback<Velo.Shared.Models.WorkItemEventDto, CancellationToken>((e, _) => saved = e)
+                 .Returns(Task.CompletedTask);
+        SetupRequestWithBody(WorkItemUpdatedPayload.Replace("\"System.TeamProject\": \"FabrikamCloud\",", ""));
+
+        await _sut.AdoEvent(CancellationToken.None);
+
+        saved!.ProjectId.Should().Be("FabrikamCloud");
+    }
 }

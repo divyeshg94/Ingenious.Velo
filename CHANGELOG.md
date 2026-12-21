@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Fixed — Rework Rate showed "insufficient data" after syncing ([#43](https://github.com/divyeshg94/Ingenious.Velo/issues/43))
+- Sync now loads the last 30 days of work item state changes from Azure DevOps (up to the 1,000 most recently changed items), so Rework Rate has data straight after install instead of waiting for new state changes.
+- Work item service hook events are now stored under the organization and project names that the dashboard reads. They were stored under Azure DevOps GUIDs, so they never counted towards Rework Rate.
+- Hook events now record when the state actually changed (System.ChangedDate) rather than ADO's 9999-01-01 "latest revision" date, and payloads with numeric or identity field values no longer fail to parse.
+- The same state change arriving from both the hook and a sync is stored once.
+- Rework Rate is flagged as insufficient data when no work item was completed in the period, instead of showing 0% (Elite).
+
+### Added — Maintainer notification for user issues
+- A GitHub Actions workflow assigns issues opened or commented on by anyone other than the repository owner to the owner and labels them `needs-triage`, so the owner is notified even when not watching the repository.
+
 ### Added — Velo On-Call call journey tests, README section and architecture diagram (Twilio Voice AI Hackathon)
 - `CallJourneyIntegrationTests` walks whole calls through the real API host: a judge dialling the demo number, a wrong PIN three times, a caller cutting Velo off mid-answer, and an engineer saying no to every step of a failed-deploy call.
 - `docs/architecture/velo-on-call.md` has the component diagram, the failed-deploy call flow and where each safety line is enforced; the README now describes Velo On-Call and links to it.

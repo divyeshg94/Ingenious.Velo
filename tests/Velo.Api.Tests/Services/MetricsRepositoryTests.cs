@@ -448,4 +448,57 @@ public class MetricsRepositoryTests : IDisposable
         var saved = await _sut.GetOrgContextAsync("org1", CancellationToken.None);
         saved!.DisplayName.Should().Be("Updated");
     }
+
+    // ── Work item events ──────────────────────────────────────────────────────────
+
+    private static WorkItemEventDto Transition(int workItemId, string from, string to, DateTimeOffset at,
+        string org = "org1", string proj = "proj1") => new()
+    {
+        Id = Guid.NewGuid(), OrgId = org, ProjectId = proj, WorkItemId = workItemId,
+        OldState = from, NewState = to, ChangedAt = at, IngestedAt = DateTimeOffset.UtcNow,
+    };
+
+    [Fact]
+    public async Task SaveWorkItemEventsAsync_SkipsTransitionsAlreadyStored()
+    {
+        var at = DateTimeOffset.UtcNow.AddDays(-3);
+        await _sut.SaveWorkItemEventAsync(Transition(7, "Active", "Done", at), CancellationToken.None);
+
+        var inserted = await _sut.SaveWorkItemEventsAsync(
+        [
+            Transition(7, "Active", "Done", at.AddMilliseconds(400)), // same change, seen by the webhook
+            Transition(7, "Done", "Active", at.AddHours(1)),
+            Transition(7, "Done", "Active", at.AddHours(1)),           // duplicate within the batch
+            Transition(8, "Active", "Done", at),
+        ], CancellationToken.None);
+
+        inserted.Should().Be(2);
+        _dbContext.WorkItemEvents.Count().Should().Be(3);
+    }
+
+    [Fact]
+    public async Task SaveWorkItemEventAsync_DoesNotStoreTheSameTransitionTwice()
+    {
+        var at = DateTimeOffset.UtcNow.AddDays(-1);
+
+        await _sut.SaveWorkItemEventAsync(Transition(5, "Active", "Resolved", at), CancellationToken.None);
+        await _sut.SaveWorkItemEventAsync(Transition(5, "Active", "Resolved", at), CancellationToken.None);
+
+        _dbContext.WorkItemEvents.Count().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task GetWorkItemEventsAsync_IgnoresEventsDatedInTheFuture()
+    {
+        // Rows saved before the fix could carry ADO's 9999-01-01 "latest revision" date.
+        await _sut.SaveWorkItemEventsAsync(
+        [
+            Transition(1, "Active", "Done", DateTimeOffset.UtcNow.AddDays(-2)),
+            Transition(2, "Active", "Done", new DateTimeOffset(9999, 1, 1, 0, 0, 0, TimeSpan.Zero)),
+        ], CancellationToken.None);
+
+        var events = await _sut.GetWorkItemEventsAsync("org1", "proj1", DateTimeOffset.UtcNow.AddDays(-30), CancellationToken.None);
+
+        events.Select(e => e.WorkItemId).Should().Equal(1);
+    }
 }

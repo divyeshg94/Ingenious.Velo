@@ -68,7 +68,10 @@ public interface IMetricsRepository
     Task DeleteTeamMappingAsync(Guid id, string orgId, CancellationToken cancellationToken);
 
     // Work Item Events
+    /// <summary>Saves one work item state transition unless the same transition is already stored.</summary>
     Task SaveWorkItemEventAsync(WorkItemEventDto item, CancellationToken cancellationToken);
+    /// <summary>Saves the transitions that are not already stored; returns how many were inserted.</summary>
+    Task<int> SaveWorkItemEventsAsync(IReadOnlyList<WorkItemEventDto> items, CancellationToken cancellationToken);
     Task<IEnumerable<WorkItemEventDto>> GetWorkItemEventsAsync(string orgId, string projectId, DateTimeOffset from, CancellationToken cancellationToken);
 
     // Repository discovery

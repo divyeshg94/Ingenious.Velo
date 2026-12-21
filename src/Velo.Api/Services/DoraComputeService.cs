@@ -65,7 +65,8 @@ public class TeamHasNoMappingsException(string teamName)
 ///     Proxied here via work-item state-transition churn: transitions from a done state
 ///     back to an active state ÷ total completions × 100 (via WorkItemReworkCalculator).
 ///     Benchmarks: Elite ≤4%, High ≤8%, Medium ≤32%, Low &gt;32%.
-///     IsReworkRateEstimated = true when no work-item events were available for the period.
+///     IsReworkRateEstimated = true when no work item was completed in the period, so the
+///     rate has no denominator (shown as "insufficient data").
 /// </summary>
 public class DoraComputeService(
     IMetricsRepository repo,
@@ -196,10 +197,11 @@ public class DoraComputeService(
 
         // ── Rework Rate (work-item state-transition churn) ────────────────────────
         // Counts work items that transitioned FROM a done state BACK TO an active state,
-        // divided by total completions. Returns 0 when no work-item events are available.
+        // divided by total completions. Returns 0 when nothing was completed in the period;
+        // that 0 is flagged rather than shown as an Elite rate.
         metrics.ReworkRate = WorkItemReworkCalculator.Compute(workItemEvents);
         metrics.ReworkRateRating = RateReworkRate(metrics.ReworkRate);
-        metrics.IsReworkRateEstimated = workItemEvents.Count == 0;
+        metrics.IsReworkRateEstimated = WorkItemReworkCalculator.CountCompletions(workItemEvents) == 0;
 
         await repo.SaveAsync(metrics, cancellationToken);
 

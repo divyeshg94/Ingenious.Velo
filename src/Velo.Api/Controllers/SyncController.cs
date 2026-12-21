@@ -12,11 +12,12 @@ public class SyncController(
     IAdoPipelineIngestService ingestService,
     IDoraComputeService doraService,
     IAdoServiceHookService hookService,
+    IAdoWorkItemIngestService workItemIngestService,
     ILogger<SyncController> logger) : ControllerBase
 {
     private const string AdoTokenHeader = "X-Ado-Access-Token";
 
-    /// <summary>POST /api/sync/{projectId} — pull historical runs, compute DORA, register build + PR webhooks.</summary>
+    /// <summary>POST /api/sync/{projectId} — pull historical runs and work item state changes, compute DORA, register build + PR + work item webhooks.</summary>
     [HttpPost("{projectId}")]
     public async Task<IActionResult> Sync(string projectId, CancellationToken cancellationToken)
     {
@@ -35,6 +36,19 @@ public class SyncController(
         try
         {
             var ingested = await ingestService.IngestAsync(orgId, projectId, adoToken, cancellationToken);
+
+            // Work item history backfill — best-effort. Rework Rate otherwise only sees
+            // state changes the workitem.updated hook delivers after it is registered.
+            var workItemEventsIngested = 0;
+            try
+            {
+                workItemEventsIngested = await workItemIngestService.IngestAsync(orgId, projectId, adoToken, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "SYNC: Work item backfill threw — continuing without it");
+            }
+
             var metrics = await doraService.ComputeAndSaveAsync(orgId, projectId, repositoryName: null, teamName: null, cancellationToken);
 
             var webhookBase = $"{Request.Scheme}://{Request.Host}";
@@ -103,15 +117,16 @@ public class SyncController(
             };
 
             logger.LogInformation(
-                "SYNC: Done — {Ingested} runs ingested, buildHook={BHook}, prHook={PHook}, workItemHook={WIHook}, " +
+                "SYNC: Done — {Ingested} runs ingested, {WiIngested} work item transitions ingested, buildHook={BHook}, prHook={PHook}, workItemHook={WIHook}, " +
                 "OrgId={OrgId}, ProjectId={ProjectId}",
-                ingested, hookStatus.IsRegistered, prHookStatus.IsRegistered, workItemHookStatus.IsRegistered,
+                ingested, workItemEventsIngested, hookStatus.IsRegistered, prHookStatus.IsRegistered, workItemHookStatus.IsRegistered,
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(orgId),
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(projectId));
 
             return new OkObjectResult(new
             {
                 ingested,
+                workItemEventsIngested,
                 metrics,
                 webhook        = hookStatus,
                 prWebhook      = prHookStatus,

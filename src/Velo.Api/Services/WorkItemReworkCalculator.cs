@@ -38,11 +38,14 @@ internal static class WorkItemReworkCalculator
             DoneStates.Contains(e.OldState ?? string.Empty) &&
             ActiveStates.Contains(e.NewState ?? string.Empty));
 
-        var totalCompletions = events.Count(e =>
-            ActiveStates.Contains(e.OldState ?? string.Empty) &&
-            DoneStates.Contains(e.NewState ?? string.Empty));
+        var totalCompletions = CountCompletions(events);
 
         if (totalCompletions == 0) return 0;
         return Math.Min((double)reworkTransitions / totalCompletions * 100, 100);
     }
+
+    /// <summary>Active → done transitions: the denominator of the rate.</summary>
+    public static int CountCompletions(IReadOnlyList<WorkItemEventDto> events) => events.Count(e =>
+        ActiveStates.Contains(e.OldState ?? string.Empty) &&
+        DoneStates.Contains(e.NewState ?? string.Empty));
 }
