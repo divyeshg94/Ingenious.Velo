@@ -674,21 +674,14 @@ public class MetricsRepository(VeloDbContext dbContext, ILogger<MetricsRepositor
     {
         try
         {
-            dbContext.WorkItemEvents.Add(new WorkItemEvent
+            var inserted = await AddMissingWorkItemEventsAsync([dto], source: "webhook", cancellationToken);
+            if (inserted == 0)
             {
-                Id           = dto.Id == Guid.Empty ? Guid.NewGuid() : dto.Id,
-                OrgId        = dto.OrgId,
-                ProjectId    = dto.ProjectId,
-                WorkItemId   = dto.WorkItemId,
-                WorkItemType = dto.WorkItemType,
-                OldState     = dto.OldState,
-                NewState     = dto.NewState,
-                ChangedAt    = dto.ChangedAt,
-                IngestedAt   = dto.IngestedAt,
-                CreatedBy    = "webhook",
-                ModifiedBy   = "webhook",
-            });
-            await dbContext.SaveChangesAsync(cancellationToken);
+                logger.LogInformation(
+                    "WorkItemEvent already stored, skipped OrgId={OrgId}, WI={WorkItemId}, {OldState}→{NewState}",
+                    dto.OrgId, dto.WorkItemId, dto.OldState, dto.NewState);
+                return;
+            }
 
             logger.LogInformation(
                 "Saved WorkItemEvent OrgId={OrgId}, WI={WorkItemId}, {OldState}→{NewState}",
@@ -703,12 +696,93 @@ public class MetricsRepository(VeloDbContext dbContext, ILogger<MetricsRepositor
         }
     }
 
+    public async Task<int> SaveWorkItemEventsAsync(IReadOnlyList<WorkItemEventDto> events, CancellationToken cancellationToken)
+    {
+        var inserted = await AddMissingWorkItemEventsAsync(events, source: "sync-backfill", cancellationToken);
+        logger.LogInformation(
+            "Saved {Inserted} of {Total} backfilled WorkItemEvents ({Skipped} already stored)",
+            inserted, events.Count, events.Count - inserted);
+        return inserted;
+    }
+
+    /// <summary>
+    /// Inserts the events that are not already stored. The webhook and the sync backfill
+    /// can both see the same transition, so an event counts as already stored when a row
+    /// has the same work item, old state and new state, changed within a second of it.
+    /// </summary>
+    private async Task<int> AddMissingWorkItemEventsAsync(
+        IReadOnlyList<WorkItemEventDto> events, string source, CancellationToken cancellationToken)
+    {
+        if (events.Count == 0) return 0;
+
+        var inserted = 0;
+        foreach (var group in events.GroupBy(e => (e.OrgId, e.ProjectId)))
+        {
+            var (orgId, projectId) = group.Key;
+            var workItemIds = group.Select(e => e.WorkItemId).Distinct().ToList();
+            var earliest = group.Min(e => e.ChangedAt).AddSeconds(-1);
+
+            var stored = await dbContext.WorkItemEvents
+                .AsNoTracking()
+                .Where(w => w.OrgId == orgId && w.ProjectId == projectId &&
+                            workItemIds.Contains(w.WorkItemId) && w.ChangedAt >= earliest)
+                .Select(w => new WorkItemTransitionKey(w.WorkItemId, w.OldState, w.NewState, w.ChangedAt))
+                .ToListAsync(cancellationToken);
+
+            var known = stored.ToLookup(k => k.WorkItemId).ToDictionary(g => g.Key, g => g.ToList());
+
+            foreach (var dto in group)
+            {
+                var key = new WorkItemTransitionKey(dto.WorkItemId, dto.OldState, dto.NewState, dto.ChangedAt);
+                if (!known.TryGetValue(dto.WorkItemId, out var forItem))
+                    known[dto.WorkItemId] = forItem = [];
+                if (forItem.Any(k => k.SameTransition(key))) continue;
+                forItem.Add(key);
+
+                dbContext.WorkItemEvents.Add(new WorkItemEvent
+                {
+                    Id           = dto.Id == Guid.Empty ? Guid.NewGuid() : dto.Id,
+                    OrgId        = dto.OrgId,
+                    ProjectId    = dto.ProjectId,
+                    WorkItemId   = dto.WorkItemId,
+                    WorkItemType = dto.WorkItemType,
+                    OldState     = dto.OldState,
+                    NewState     = dto.NewState,
+                    ChangedAt    = dto.ChangedAt,
+                    IngestedAt   = dto.IngestedAt,
+                    CreatedBy    = source,
+                    ModifiedBy   = source,
+                });
+                inserted++;
+            }
+        }
+
+        if (inserted > 0)
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+        return inserted;
+    }
+
+    private sealed record WorkItemTransitionKey(int WorkItemId, string? OldState, string? NewState, DateTimeOffset ChangedAt)
+    {
+        public bool SameTransition(WorkItemTransitionKey other) =>
+            WorkItemId == other.WorkItemId &&
+            string.Equals(OldState, other.OldState, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(NewState, other.NewState, StringComparison.OrdinalIgnoreCase) &&
+            (ChangedAt - other.ChangedAt).Duration() <= TimeSpan.FromSeconds(1);
+    }
+
     public async Task<IEnumerable<WorkItemEventDto>> GetWorkItemEventsAsync(
         string orgId, string projectId, DateTimeOffset from, CancellationToken cancellationToken)
     {
+        // Upper bound: events recorded before ChangedAt was taken from System.ChangedDate
+        // could carry ADO's 9999-01-01 "latest revision" RevisedDate and would otherwise
+        // stay inside every 30-day window forever.
+        var latest = DateTimeOffset.UtcNow.AddDays(1);
+
         var events = await dbContext.WorkItemEvents
             .AsNoTracking()
-            .Where(w => w.OrgId == orgId && w.ProjectId == projectId && w.ChangedAt >= from)
+            .Where(w => w.OrgId == orgId && w.ProjectId == projectId && w.ChangedAt >= from && w.ChangedAt <= latest)
             .OrderByDescending(w => w.ChangedAt)
             .ToListAsync(cancellationToken);
 

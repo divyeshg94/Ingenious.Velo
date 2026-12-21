@@ -29,7 +29,7 @@ export interface DoraMetricsDto {
   isMttrEstimated: boolean;
   reworkRate: number;
   reworkRateRating: string;
-  /** True when no work-item events were available; Rework Rate defaulted to 0 (insufficient data). */
+  /** True when no work item was completed in the period; Rework Rate defaulted to 0 (insufficient data). */
   isReworkRateEstimated: boolean;
 }
 

@@ -434,6 +434,24 @@ public class DoraComputeServiceTests
         result.IsReworkRateEstimated.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ReworkRate_IsEstimated_WhenEventsHaveNoCompletions()
+    {
+        // Items moved around but none was completed: no denominator, so the 0 must
+        // be flagged as insufficient data rather than shown as an Elite rate.
+        var events = new List<WorkItemEventDto>
+        {
+            WiEvent("New",    "Active"),
+            WiEvent("Active", "New"),
+        };
+        SetupRepo([Run("succeeded")], workItemEvents: events);
+
+        var result = await _sut.ComputeAndSaveAsync("org", "proj", null, null, CancellationToken.None);
+
+        result.ReworkRate.Should().Be(0);
+        result.IsReworkRateEstimated.Should().BeTrue();
+    }
+
     // ── Ratings ───────────────────────────────────────────────────────────────────
 
     [Theory]

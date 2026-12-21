@@ -546,7 +546,7 @@ public class WebhookController(
 
         var resource = evt.Resource;
 
-        // Only persist events where System.State actually changed
+        // Only persist events where System.State actually moved from one state to another
         var fields = resource.Fields ?? new Dictionary<string, AdoFieldChange>();
         if (!fields.TryGetValue("System.State", out var stateChange) ||
             stateChange.OldValue == stateChange.NewValue)
@@ -555,23 +555,24 @@ public class WebhookController(
             return Ok();
         }
 
-        var orgId = evt.ResourceContainers?.Collection?.Id
-                 ?? evt.ResourceContainers?.Account?.Id;
+        // Store events under the org NAME and project NAME, the same keys sync and the
+        // DORA computation use. resourceContainers only carry GUIDs for these, so the
+        // org comes from the account base URL (or the resource URL) and the project
+        // from the revision's System.TeamProject field.
+        var orgId = ParseOrgName(evt.ResourceContainers?.Account?.BaseUrl
+                              ?? evt.ResourceContainers?.Collection?.BaseUrl
+                              ?? string.Empty);
+        if (string.IsNullOrEmpty(orgId))
+            orgId = ParseOrgName(resource.Url ?? resource.Revision?.Url ?? string.Empty);
 
         if (string.IsNullOrEmpty(orgId))
         {
-            logger.LogWarning("WEBHOOK WI: Missing org in resourceContainers");
+            logger.LogWarning("WEBHOOK WI: Could not resolve org name for WI={WI}", resource.WorkItemId);
             return Ok();
         }
 
-        fields.TryGetValue("System.WorkItemType", out var typeChange);
-        var workItemType = typeChange?.NewValue ?? typeChange?.OldValue;
-
-        // Resolve projectId from resource containers, then from the embedded workItem fields
-        var projectId = evt.ResourceContainers?.Project?.Id;
-        if (resource.WorkItem?.Fields is not null &&
-            resource.WorkItem.Fields.TryGetValue("System.TeamProject", out var project))
-            projectId = project;
+        var projectId = WorkItemStateTransitions.ChangedOrCurrent(resource, "System.TeamProject")
+                     ?? evt.ResourceContainers?.Project?.Id;
 
         if (string.IsNullOrEmpty(projectId))
         {
@@ -579,20 +580,21 @@ public class WebhookController(
             return Ok();
         }
 
-        await SetTenantContextAsync(orgId, cancellationToken);
-
-        var dto = new Velo.Shared.Models.WorkItemEventDto
+        if (Guid.TryParse(projectId, out _))
         {
-            Id           = Guid.NewGuid(),
-            OrgId        = orgId,
-            ProjectId    = projectId,
-            WorkItemId   = resource.WorkItemId,
-            WorkItemType = workItemType,
-            OldState     = stateChange.OldValue,
-            NewState     = stateChange.NewValue,
-            ChangedAt    = resource.RevisedDate,
-            IngestedAt   = DateTimeOffset.UtcNow
-        };
+            var resolved = await ResolveProjectNameFromPrAsync(orgId, projectId, cancellationToken);
+            if (!string.IsNullOrEmpty(resolved)) projectId = resolved;
+        }
+
+        var workItemId = resource.WorkItemId != 0 ? resource.WorkItemId : resource.Revision?.Id ?? 0;
+        var dto = WorkItemStateTransitions.FromUpdate(resource, orgId, projectId, workItemId, DateTimeOffset.UtcNow);
+        if (dto is null)
+        {
+            logger.LogDebug("WEBHOOK WI: Not a state transition — skipping WI={WI}", workItemId);
+            return Ok();
+        }
+
+        await SetTenantContextAsync(orgId, cancellationToken);
 
         try
         {
@@ -601,7 +603,7 @@ public class WebhookController(
                 "WEBHOOK WI: Saved — Org={Org}, Project={Project}, WI={WI}, {Old}→{New}",
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(orgId),
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(projectId),
-                resource.WorkItemId,
+                workItemId,
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(stateChange.OldValue),
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(stateChange.NewValue));
         }
@@ -611,7 +613,7 @@ public class WebhookController(
                 "WEBHOOK WI: Failed to save — Org={Org}, Project={Project}, WI={WI}",
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(orgId),
                 Velo.Api.Logging.LogSanitizer.SanitiseForLog(projectId),
-                resource.WorkItemId);
+                workItemId);
             return StatusCode(500, new { error = "Failed to save work item event" });
         }
 
