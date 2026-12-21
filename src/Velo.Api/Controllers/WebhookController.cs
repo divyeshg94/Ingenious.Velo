@@ -580,10 +580,20 @@ public class WebhookController(
             return Ok();
         }
 
+        // Tenant first: ProjectMappings is tenant-filtered, so a lookup before this sees nothing.
+        await SetTenantContextAsync(orgId, cancellationToken);
+
         if (Guid.TryParse(projectId, out _))
         {
-            var resolved = await ResolveProjectNameFromPrAsync(orgId, projectId, cancellationToken);
-            if (!string.IsNullOrEmpty(resolved)) projectId = resolved;
+            // Only the mapping for this exact GUID: guessing from other rows could
+            // file the event under a different project of the same org.
+            var guid = projectId;
+            var mapped = await dbContext.ProjectMappings
+                .AsNoTracking()
+                .Where(m => m.OrgId == orgId && m.ProjectGuid == guid)
+                .Select(m => m.ProjectName)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (!string.IsNullOrEmpty(mapped)) projectId = mapped;
         }
 
         var workItemId = resource.WorkItemId != 0 ? resource.WorkItemId : resource.Revision?.Id ?? 0;
@@ -593,8 +603,6 @@ public class WebhookController(
             logger.LogDebug("WEBHOOK WI: Not a state transition — skipping WI={WI}", workItemId);
             return Ok();
         }
-
-        await SetTenantContextAsync(orgId, cancellationToken);
 
         try
         {

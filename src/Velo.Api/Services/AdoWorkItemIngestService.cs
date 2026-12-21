@@ -43,7 +43,12 @@ public class AdoWorkItemIngestService(
 
     private const int MaxConcurrency = 8;
     private const int UpdatesPageSize = 200;
-    private const int MaxUpdatePages = 10;
+
+    /// <summary>
+    /// Pages read per item. The Updates API lists oldest first, so stopping early would
+    /// drop the newest changes; 50 pages covers ADO's limit of 10,000 revisions per item.
+    /// </summary>
+    internal const int MaxUpdatePages = 50;
 
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
 
@@ -170,8 +175,12 @@ public class AdoWorkItemIngestService(
                 var list = await response.Content.ReadFromJsonAsync<AdoWorkItemUpdateList>(_json, cancellationToken);
                 var value = list?.Value ?? [];
                 all.AddRange(value);
-                if (value.Count < UpdatesPageSize) break;
+                if (value.Count < UpdatesPageSize) return all;
             }
+
+            logger.LogWarning(
+                "WI_INGEST: WI={WI} has more than {Max} updates; later updates were not read",
+                workItemId, MaxUpdatePages * UpdatesPageSize);
             return all;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

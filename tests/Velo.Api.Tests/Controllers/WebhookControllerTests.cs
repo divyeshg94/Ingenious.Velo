@@ -524,4 +524,25 @@ public class WebhookControllerTests : IDisposable
         result.Should().BeOfType<OkResult>();
         _repoMock.Verify(r => r.SaveWorkItemEventAsync(It.IsAny<Velo.Shared.Models.WorkItemEventDto>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    [Fact]
+    public async Task WorkItemUpdated_ResolvesProjectGuid_ThroughThatProjectsMapping()
+    {
+        // No System.TeamProject in the payload: only the project GUID is known.
+        _dbContext.ProjectMappings.Add(new Velo.SQL.Models.ProjectMapping
+            { OrgId = "fabrikam", ProjectGuid = "00aa00aa-bb11-cc22-dd33-44ee44ee44ee", ProjectName = "FabrikamCloud" });
+        _dbContext.ProjectMappings.Add(new Velo.SQL.Models.ProjectMapping
+            { OrgId = "fabrikam", ProjectGuid = "99999999-0000-0000-0000-000000000000", ProjectName = "OtherProject" });
+        await _dbContext.SaveChangesAsync();
+
+        Velo.Shared.Models.WorkItemEventDto? saved = null;
+        _repoMock.Setup(r => r.SaveWorkItemEventAsync(It.IsAny<Velo.Shared.Models.WorkItemEventDto>(), It.IsAny<CancellationToken>()))
+                 .Callback<Velo.Shared.Models.WorkItemEventDto, CancellationToken>((e, _) => saved = e)
+                 .Returns(Task.CompletedTask);
+        SetupRequestWithBody(WorkItemUpdatedPayload.Replace("\"System.TeamProject\": \"FabrikamCloud\",", ""));
+
+        await _sut.AdoEvent(CancellationToken.None);
+
+        saved!.ProjectId.Should().Be("FabrikamCloud");
+    }
 }

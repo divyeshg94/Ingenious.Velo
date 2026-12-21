@@ -1,3 +1,4 @@
+using Velo.Api.Logging;
 using Microsoft.EntityFrameworkCore;
 using Velo.Shared.Models;
 using Velo.Shared.Contracts;
@@ -679,19 +680,21 @@ public class MetricsRepository(VeloDbContext dbContext, ILogger<MetricsRepositor
             {
                 logger.LogInformation(
                     "WorkItemEvent already stored, skipped OrgId={OrgId}, WI={WorkItemId}, {OldState}→{NewState}",
-                    dto.OrgId, dto.WorkItemId, dto.OldState, dto.NewState);
+                    LogSanitizer.SanitiseForLog(dto.OrgId), dto.WorkItemId,
+                    LogSanitizer.SanitiseForLog(dto.OldState), LogSanitizer.SanitiseForLog(dto.NewState));
                 return;
             }
 
             logger.LogInformation(
                 "Saved WorkItemEvent OrgId={OrgId}, WI={WorkItemId}, {OldState}→{NewState}",
-                dto.OrgId, dto.WorkItemId, dto.OldState, dto.NewState);
+                LogSanitizer.SanitiseForLog(dto.OrgId), dto.WorkItemId,
+                LogSanitizer.SanitiseForLog(dto.OldState), LogSanitizer.SanitiseForLog(dto.NewState));
         }
         catch (Exception ex)
         {
             logger.LogError(ex,
                 "Error saving WorkItemEvent OrgId={OrgId}, WI={WorkItemId}",
-                dto.OrgId, dto.WorkItemId);
+                LogSanitizer.SanitiseForLog(dto.OrgId), dto.WorkItemId);
             throw;
         }
     }
